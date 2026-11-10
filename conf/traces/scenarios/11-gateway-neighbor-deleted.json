@@ -1,0 +1,378 @@
+{
+  "name": "gateway-neighbor-deleted",
+  "description": "The core gateway's neighbor entry is deleted (RTM_DELNEIGH: a flush, or the kernel's garbage collector on an entry the UPF's own traffic never refreshes, since that traffic bypasses the kernel) while its routes stay. A next hop the kernel has given up on is treated like one that never resolved: the default route goes to the drop gate, the gateway's own host route goes with its neighbor entry, and the controller probes until the neighbor is back; when it returns, the routes are programmed again",
+  "interfaces": [
+    "access",
+    "core"
+  ],
+  "kernel": {
+    "links": {
+      "1": "lo",
+      "2": "access",
+      "3": "core"
+    },
+    "neighbors": [
+      {
+        "dst": "10.1.0.1",
+        "lladdr": "aa:bb:cc:00:00:01",
+        "ifindex": 2
+      },
+      {
+        "dst": "10.2.0.1",
+        "lladdr": "aa:bb:cc:00:00:02",
+        "ifindex": 3
+      }
+    ],
+    "routes": [
+      {
+        "dst": "10.1.0.0/24",
+        "oif": 2
+      },
+      {
+        "dst": "10.1.0.2/32",
+        "oif": 2,
+        "table": 255,
+        "type": 2,
+        "scope": 254
+      },
+      {
+        "dst": "10.1.0.255/32",
+        "oif": 2,
+        "table": 255,
+        "type": 3,
+        "scope": 253
+      },
+      {
+        "dst": "10.2.0.0/24",
+        "oif": 3
+      },
+      {
+        "dst": "10.2.0.2/32",
+        "oif": 3,
+        "table": 255,
+        "type": 2,
+        "scope": 254
+      },
+      {
+        "dst": "10.2.0.255/32",
+        "oif": 3,
+        "table": 255,
+        "type": 3,
+        "scope": 253
+      },
+      {
+        "dst": "10.100.0.0/16",
+        "gw": "10.1.0.1",
+        "oif": 2
+      },
+      {
+        "dst": "0.0.0.0/0",
+        "gw": "10.2.0.1",
+        "oif": 3
+      }
+    ]
+  },
+  "steps": [
+    {
+      "start": true
+    },
+    {
+      "expect": [
+        [
+          "module_command",
+          "accessRoutes",
+          "add",
+          {
+            "prefix": "10.1.0.1",
+            "prefix_len": 32,
+            "gate": 0
+          }
+        ],
+        [
+          "create_module",
+          "accessDstMACAABBCC000001",
+          "Update",
+          {
+            "dst_mac": "aa:bb:cc:00:00:01"
+          }
+        ],
+        [
+          "connect",
+          "accessRoutes",
+          0,
+          "accessDstMACAABBCC000001",
+          0
+        ],
+        [
+          "connect",
+          "accessDstMACAABBCC000001",
+          0,
+          "accessMerge",
+          0
+        ],
+        [
+          "module_command",
+          "accessRoutes",
+          "add",
+          {
+            "prefix": "10.100.0.0",
+            "prefix_len": 16,
+            "gate": 0
+          }
+        ],
+        [
+          "module_command",
+          "coreRoutes",
+          "add",
+          {
+            "prefix": "10.2.0.1",
+            "prefix_len": 32,
+            "gate": 0
+          }
+        ],
+        [
+          "create_module",
+          "coreDstMACAABBCC000002",
+          "Update",
+          {
+            "dst_mac": "aa:bb:cc:00:00:02"
+          }
+        ],
+        [
+          "connect",
+          "coreRoutes",
+          0,
+          "coreDstMACAABBCC000002",
+          0
+        ],
+        [
+          "connect",
+          "coreDstMACAABBCC000002",
+          0,
+          "coreMerge",
+          0
+        ],
+        [
+          "module_command",
+          "coreRoutes",
+          "add",
+          {
+            "prefix": "0.0.0.0",
+            "prefix_len": 0,
+            "gate": 0
+          }
+        ]
+      ]
+    },
+    {
+      "neigh_del": {
+        "dst": "10.2.0.1",
+        "ifindex": 3
+      }
+    },
+    {
+      "expect": [
+        [
+          "module_command",
+          "coreRoutes",
+          "add",
+          {
+            "prefix": "0.0.0.0",
+            "prefix_len": 0,
+            "gate": 8191
+          }
+        ],
+        [
+          "module_command",
+          "coreRoutes",
+          "delete",
+          {
+            "prefix": "10.2.0.1",
+            "prefix_len": 32
+          }
+        ],
+        [
+          "probe",
+          "10.2.0.1"
+        ]
+      ],
+      "allow": [
+        [
+          "module_command",
+          "coreRoutes",
+          "delete",
+          {
+            "prefix": "0.0.0.0",
+            "prefix_len": 0
+          }
+        ],
+        [
+          "disconnect",
+          "coreRoutes",
+          "*"
+        ],
+        [
+          "disconnect",
+          "coreDstMACAABBCC000002",
+          0
+        ],
+        [
+          "destroy_module",
+          "coreDstMACAABBCC000002"
+        ]
+      ],
+      "expect_python": [],
+      "because": "_handle_neighbor_event (route_control.py:1072-1084) acts on RTM_NEWNEIGH only, so a deleted gateway entry changes nothing: the routes keep forwarding to the last MAC, which the kernel has given up on, and nothing probes, so a MAC that changes while the entry is absent is never learned, since nothing on the UPF host sends to the gateway through the kernel."
+    },
+    {
+      "expect_state": {
+        "forwarding": {
+          "accessRoutes": {
+            "0.0.0.0/0": "drop",
+            "10.1.0.1/32": {
+              "dst_mac": "aa:bb:cc:00:00:01",
+              "to": "accessMerge"
+            },
+            "10.100.0.0/16": {
+              "dst_mac": "aa:bb:cc:00:00:01",
+              "to": "accessMerge"
+            }
+          },
+          "coreRoutes": {
+            "0.0.0.0/0": "drop"
+          }
+        }
+      },
+      "expect_state_python": {
+        "forwarding": {
+          "accessRoutes": {
+            "0.0.0.0/0": "drop",
+            "10.1.0.1/32": {
+              "dst_mac": "aa:bb:cc:00:00:01",
+              "to": "accessMerge"
+            },
+            "10.100.0.0/16": {
+              "dst_mac": "aa:bb:cc:00:00:01",
+              "to": "accessMerge"
+            }
+          },
+          "coreRoutes": {
+            "0.0.0.0/0": {
+              "dst_mac": "aa:bb:cc:00:00:02",
+              "to": "coreMerge"
+            },
+            "10.2.0.1/32": {
+              "dst_mac": "aa:bb:cc:00:00:02",
+              "to": "coreMerge"
+            }
+          }
+        }
+      },
+      "because": "The routes through 10.2.0.1 stay programmed with the last MAC after RTM_DELNEIGH (route_control.py:1072-1084 handles RTM_NEWNEIGH only); the intent puts the default on the drop gate and removes the gateway's host route with its neighbor entry, as for a next hop that never resolved (scenario 15)."
+    },
+    {
+      "tick": 10
+    },
+    {
+      "expect": [
+        [
+          "probe",
+          "10.2.0.1"
+        ]
+      ],
+      "expect_python": [],
+      "because": "_handle_neighbor_event (route_control.py:1072-1084) acts on RTM_NEWNEIGH only, so a deleted gateway entry changes nothing: the routes keep forwarding to the last MAC, which the kernel has given up on, and nothing probes, so a MAC that changes while the entry is absent is never learned, since nothing on the UPF host sends to the gateway through the kernel."
+    },
+    {
+      "neigh_add": {
+        "dst": "10.2.0.1",
+        "lladdr": "aa:bb:cc:00:00:02",
+        "ifindex": 3
+      }
+    },
+    {
+      "expect": [
+        [
+          "module_command",
+          "coreRoutes",
+          "add",
+          {
+            "prefix": "10.2.0.1",
+            "prefix_len": 32,
+            "gate": "*"
+          }
+        ],
+        [
+          "module_command",
+          "coreRoutes",
+          "add",
+          {
+            "prefix": "0.0.0.0",
+            "prefix_len": 0,
+            "gate": "*"
+          }
+        ]
+      ],
+      "allow": [
+        [
+          "create_module",
+          "coreDstMACAABBCC000002",
+          "Update",
+          {
+            "dst_mac": "aa:bb:cc:00:00:02"
+          }
+        ],
+        [
+          "connect",
+          "coreRoutes",
+          "*",
+          "coreDstMACAABBCC000002",
+          0
+        ],
+        [
+          "connect",
+          "coreDstMACAABBCC000002",
+          0,
+          "coreMerge",
+          0
+        ]
+      ],
+      "expect_python": [],
+      "because": "The Python never took the routes down, so the neighbor's return finds nothing to program; the intent programs them again (with the adjacency, if the implementation reclaimed it while the neighbor was absent)."
+    },
+    {
+      "tick": 10
+    },
+    {
+      "expect": []
+    },
+    {
+      "expect_state": {
+        "forwarding": {
+          "accessRoutes": {
+            "0.0.0.0/0": "drop",
+            "10.1.0.1/32": {
+              "dst_mac": "aa:bb:cc:00:00:01",
+              "to": "accessMerge"
+            },
+            "10.100.0.0/16": {
+              "dst_mac": "aa:bb:cc:00:00:01",
+              "to": "accessMerge"
+            }
+          },
+          "coreRoutes": {
+            "0.0.0.0/0": {
+              "dst_mac": "aa:bb:cc:00:00:02",
+              "to": "coreMerge"
+            },
+            "10.2.0.1/32": {
+              "dst_mac": "aa:bb:cc:00:00:02",
+              "to": "coreMerge"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "python_differs": true
+}
