@@ -27,6 +27,17 @@ type qer struct {
 	dlGbr    uint64 // in kilobits/sec
 	fseID    uint64
 	fseidIP  uint32
+
+	// quotaClosed closes both gates for as long as a URR whose traffic the QER applies to
+	// has exhausted its Volume Quota. It is this UPF's, not the control plane's: the
+	// gate statuses above stay as the control plane set them, and the datapath drops the
+	// traffic when either says so.
+	quotaClosed bool
+	// quotaGateUnconfirmed is set when the datapath did not confirm the last write of
+	// quotaClosed: it may hold the gate either way, so the next applyQuotaGates writes it
+	// again, whatever the URRs say. It is cleared when the gate is written, and set again
+	// if that write does not finish.
+	quotaGateUnconfirmed bool
 }
 
 // occupiesSameEntryAs reports whether both rules would land on the same datapath entry.
@@ -37,6 +48,12 @@ type qer struct {
 // is the only way a QER can move.
 func (q qer) occupiesSameEntryAs(other qer) bool {
 	return q.qosLevel == other.qosLevel
+}
+
+// sharesEntryWith reports whether two QERs of one session land on the same datapath
+// entry: an application QER is keyed by its ID, and the session QER by the session alone.
+func (q qer) sharesEntryWith(other qer) bool {
+	return q.qosLevel == other.qosLevel && (q.qosLevel == SessionQos || q.qerID == other.qerID)
 }
 
 func (q qer) String() string {

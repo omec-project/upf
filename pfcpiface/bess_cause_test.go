@@ -426,3 +426,31 @@ func TestSendMsgToUPFWithCompletionKeepsALostCommandBehindALaterRefusal(t *testi
 		})
 	}
 }
+
+// The usage monitor writes a quota gate as a modification of its QER, and takes the gate
+// as in place only when the batch is accepted and finished. A gate the datapath refused,
+// or whose RPC failed, may not be in place: taken as in place, the monitor would never
+// write it again, and the traffic would run on past its quota.
+func TestAModifiedQERIsAcceptedAndFinishedOnlyWhenTheDatapathTookIt(t *testing.T) {
+	q := qer{qerID: 1, qosLevel: ApplicationQos, quotaClosed: true}
+
+	for _, tc := range []struct {
+		name string
+		resp *pb.CommandResponse
+		err  error
+		took bool
+	}{
+		{"taken", &pb.CommandResponse{}, nil, true},
+		{"refusal", &pb.CommandResponse{Error: &pb.Error{Code: errnoNoSpace, Errmsg: msgTableFull}}, nil, false},
+		{"RPC failed", nil, status.Error(codes.Unavailable, "connection refused"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause, finished := answeringBess(tc.resp, tc.err).SendMsgToUPFWithCompletion(
+				upfMsgTypeMod, PacketForwardingRules{}, PacketForwardingRules{qers: []qer{q}})
+			if took := cause == ie.CauseRequestAccepted && finished; took != tc.took {
+				t.Errorf("SendMsgToUPFWithCompletion() = (%d, %t), want accepted and finished: %t",
+					cause, finished, tc.took)
+			}
+		})
+	}
+}
