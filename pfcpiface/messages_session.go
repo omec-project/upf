@@ -385,8 +385,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 
 	// Set just before the modification is written to the datapath, and consulted by
 	// every refusal after it. Nil until then, because a message refused while it is
-	// still being parsed has changed nothing to put back.
-	var rollBack func()
+	// still being parsed has changed nothing to put back. It reports whether the
+	// datapath confirmed both of its writes: finished, and neither refused.
+	var rollBack func() bool
 
 	// Whether the session held a UE address before this message, set once it is found.
 	// Parsing a CHOOSE PDR reserves one for a session that has none, and a refused
@@ -397,12 +398,16 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	heldAddress := true
 
 	sendError := func(err error) (message.Message, error) {
+		// Before the datapath was written there is nothing to undo. After it, the
+		// address goes back only if the rollback is confirmed: a rule it did not remove
+		// may still match the address, and handing that to another UE is the worse
+		// failure, so the session keeps it until it is deleted.
+		rolledBack := true
 		if rollBack != nil {
-			rollBack()
-		} else if !heldAddress {
-			// Only before the datapath was written: after it, a rule the rollback did not
-			// remove may still match the address, and handing it to another UE is the
-			// worse failure, so the session keeps it until it is deleted.
+			rolledBack = rollBack()
+		}
+
+		if !heldAddress && rolledBack {
 			upf.ippool.Release(smreq.SEID())
 		}
 
@@ -656,7 +661,7 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// The cost is a window rather than a wrong state: an updated rule that points at a
 	// rule this message created is left pointing at nothing until the restore lands one
 	// batch later, and a packet reaching it is dropped for that moment.
-	rollBack = func() {
+	rollBack = func() bool {
 		// What the rollback removes: the rules this message created, and the rules it
 		// updated onto a datapath entry other than the one the session's own version
 		// occupies -- or that have no version of their own before the message at all.
@@ -712,16 +717,25 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		// translated or marshalled, which was never programmed either -- the reasoning
 		// the establishment rollback records. A module that learns to refuse a delete of
 		// a rule it holds changes that, and this line with it.
-		if upf.SendMsgToUPF(upfMsgTypeDel, remove, PacketForwardingRules{}) == ie.CauseRequestRejected {
+		//
+		// Whether the removal finished is what sendError needs to give back an address
+		// this message reserved, and a refusal counts against it too: a rule nothing
+		// produces a refusal for today is still not one this code has seen removed.
+		delCause, delFinished := upf.SendMsgToUPFWithCompletion(upfMsgTypeDel, remove, PacketForwardingRules{})
+		if delCause == ie.CauseRequestRejected {
 			logger.PfcpLog.Warnln("could not translate a rule a refused modification created "+
 				"in order to remove it; it was not programmed either, F-SEID:", localSEID)
 		}
 
-		if upf.SendMsgToUPF(upfMsgTypeMod, before, before) == ie.CauseRequestRejected {
+		modCause, modFinished := upf.SendMsgToUPFWithCompletion(upfMsgTypeMod, before, before)
+		if modCause == ie.CauseRequestRejected {
 			logger.PfcpLog.Warnln("datapath refused to restore the rules of a refused "+
 				"modification; it may be missing rules this session describes, or holding "+
 				"the refused modification's version of them, F-SEID:", localSEID)
 		}
+
+		return delFinished && modFinished &&
+			delCause != ie.CauseRequestRejected && modCause != ie.CauseRequestRejected
 	}
 
 	cause := upf.SendMsgToUPF(upfMsgTypeMod, session.PacketForwardingRules, updated)

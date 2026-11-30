@@ -285,8 +285,9 @@ func choosingPDR(pdrID uint16, networkInstance string) *ie.IE {
 }
 
 // perDNNConn is an association whose UPF allocates from a /30 per DNN, with a session
-// whose address the control plane assigned, so that it holds none from the pools.
-func perDNNConn(t *testing.T) (*PFCPConn, *IPPools, uint64) {
+// whose address the control plane assigned, so that it holds none from the pools. Its
+// datapath records the writes and can be told to refuse or not finish them.
+func perDNNConn(t *testing.T) (*PFCPConn, *IPPools, *recordingDP, uint64) {
 	t.Helper()
 
 	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, tinyPoolInternet}, {dnnIMS, tinyPoolCIDR}})
@@ -294,17 +295,22 @@ func perDNNConn(t *testing.T) (*PFCPConn, *IPPools, uint64) {
 		t.Fatal(err)
 	}
 
+	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
 	pConn.upf.ippool = pools
+	pConn.upf.datapath = dp
 
-	return pConn, pools, establishStaticSession(t, pConn, corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
+	localSEID := establishStaticSession(t, pConn, corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
+	dp.calls = nil
+
+	return pConn, pools, dp, localSEID
 }
 
 // A modification refused while it is being parsed must give back the address it
 // reserved: the control plane was never told of it, and with a pool per DNN it would
 // refuse a retry naming the other Network Instance with errPoolMismatch.
 func TestARefusedModificationReleasesTheAddressItReserved(t *testing.T) {
-	pConn, pools, localSEID := perDNNConn(t)
+	pConn, pools, _, localSEID := perDNNConn(t)
 
 	refuseModification(t, pConn, localSEID, errPoolMismatch,
 		choosingPDR(secondPDRID, dnnInternet), choosingPDR(secondPDRID+1, dnnIMS))
@@ -323,7 +329,7 @@ func TestARefusedModificationReleasesTheAddressItReserved(t *testing.T) {
 // An address the session held before a refused modification is the one the control
 // plane knows, so the refusal must leave it with the session.
 func TestARefusedModificationKeepsTheAddressTheSessionHeld(t *testing.T) {
-	pConn, pools, localSEID := perDNNConn(t)
+	pConn, pools, _, localSEID := perDNNConn(t)
 
 	modifySession(t, pConn, localSEID, choosingPDR(secondPDRID, dnnInternet))
 
@@ -336,5 +342,40 @@ func TestARefusedModificationKeepsTheAddressTheSessionHeld(t *testing.T) {
 
 	if again, err := pools.Allocate(dnnInternet, localSEID); err != nil || !again.Equal(held) {
 		t.Fatalf("the refused modification took the session's address: got %v, %v; want %v", again, err, held)
+	}
+}
+
+// A modification refused after its write, and rolled back with the datapath confirming
+// both writes, leaves no rule that matches the address it reserved, so it gives it back
+// as a refusal during parsing does.
+func TestARolledBackModificationReleasesTheAddressItReserved(t *testing.T) {
+	pConn, pools, dp, localSEID := perDNNConn(t)
+
+	refuseModification(t, pConn, localSEID, errNotFound,
+		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+
+	if len(dp.calls) != 3 {
+		t.Fatalf("the modification made %d datapath calls, expected its write and the two of "+
+			"the rollback", len(dp.calls))
+	}
+
+	if pools.Holds(localSEID) {
+		t.Fatal("the rolled-back modification left the session holding the address it reserved")
+	}
+
+	modifySession(t, pConn, localSEID, choosingPDR(secondPDRID+1, dnnIMS))
+}
+
+// A rollback the datapath did not confirm may have left the PDR that matches the address,
+// so the session keeps the address rather than have it handed to another UE.
+func TestAnUnconfirmedRollbackKeepsTheAddressItReserved(t *testing.T) {
+	pConn, pools, dp, localSEID := perDNNConn(t)
+	dp.unfinished = true
+
+	refuseModification(t, pConn, localSEID, errNotFound,
+		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+
+	if !pools.For(dnnInternet).Holds(localSEID) {
+		t.Fatal("the session gave back an address a rule the rollback may not have removed still matches")
 	}
 }
