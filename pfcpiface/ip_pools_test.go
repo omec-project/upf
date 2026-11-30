@@ -16,6 +16,9 @@ const (
 	dnnIMS       = "ims"
 	poolInternet = "10.250.0.0/16"
 	poolIMS      = "10.251.0.0/16"
+
+	// tinyPoolInternet is a /30 inside poolInternet, as tinyPoolCIDR is inside poolIMS.
+	tinyPoolInternet = "10.250.0.0/30"
 )
 
 // singlePool wraps one pool as the pool of PDIs without a Network Instance; nil stays
@@ -43,7 +46,7 @@ func TestNewIPPools_Validation(t *testing.T) {
 		{"overlap", []UEIPPoolInfo{{"a", poolInternet}, {"b", "10.250.0.0/24"}}, true},
 		{"ipv6", []UEIPPoolInfo{{dnnIMS, "2001:db8::/120"}}, true},
 		{"ipv4-mapped ipv6", []UEIPPoolInfo{{dnnIMS, "::ffff:10.251.0.0/120"}}, true},
-		{"slash 30", []UEIPPoolInfo{{dnnIMS, "10.251.0.0/30"}}, false},
+		{"slash 30", []UEIPPoolInfo{{dnnIMS, tinyPoolCIDR}}, false},
 		{"slash 31", []UEIPPoolInfo{{dnnIMS, "10.251.0.0/31"}}, true},
 	}
 
@@ -78,7 +81,7 @@ func TestIPPools_ForSelectsByNetworkInstance(t *testing.T) {
 }
 
 func TestIPPools_ReleaseFindsThePoolOfTheSession(t *testing.T) {
-	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/30"}, {dnnIMS, "10.251.0.0/30"}})
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, tinyPoolInternet}, {dnnIMS, tinyPoolCIDR}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +138,7 @@ func TestParsePDI_AllocatesFromThePoolOfTheNetworkInstance(t *testing.T) {
 }
 
 func TestIPPools_ReleaseFreesEveryPoolHoldingTheSession(t *testing.T) {
-	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/30"}, {dnnIMS, "10.251.0.0/30"}})
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, tinyPoolInternet}, {dnnIMS, tinyPoolCIDR}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +207,8 @@ func TestIPPools_LegacyPoolServesEveryNetworkInstance(t *testing.T) {
 
 	// Migrating twice, as LoadConfigFile and then NewUPF do, changes nothing more.
 	before := conf.CPIface
-	if err := migrateLegacyUEIPPool(&conf); err != nil || len(conf.CPIface.UEIPPools) != 1 ||
+	err = migrateLegacyUEIPPool(&conf)
+	if err != nil || len(conf.CPIface.UEIPPools) != 1 ||
 		conf.CPIface.UEIPPools[0] != before.UEIPPools[0] || !conf.CPIface.ueIPPoolLegacy {
 		t.Fatalf("a second migration changed the configuration: %+v, %v", conf.CPIface, err)
 	}
@@ -220,7 +224,7 @@ func TestIPPools_LegacyPoolServesEveryNetworkInstance(t *testing.T) {
 }
 
 func TestIPPools_AllocateKeepsASessionToOnePool(t *testing.T) {
-	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/30"}, {dnnIMS, "10.251.0.0/30"}})
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, tinyPoolInternet}, {dnnIMS, tinyPoolCIDR}})
 	if err != nil {
 		t.Fatal(err)
 	}
