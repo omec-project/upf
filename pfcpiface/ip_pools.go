@@ -174,6 +174,15 @@ func (s *IPPools) Allocate(networkInstance string, seid uint64) (net.IP, error) 
 	return pool.LookupOrAllocIP(seid)
 }
 
+// Holds reports whether any pool holds an address for seid. A nil IPPools holds none.
+func (s *IPPools) Holds(seid uint64) bool {
+	if s == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(s.all, func(pool *IPPool) bool { return pool.Holds(seid) })
+}
+
 // Release returns the addresses held for seid, in every pool they were allocated from,
 // and reports whether there was one. Allocate keeps a session to one pool, but searching
 // them all does not depend on that. It is safe on a nil IPPools: a deployment without

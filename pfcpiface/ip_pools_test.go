@@ -268,3 +268,73 @@ func TestIPPools_StringIsSorted(t *testing.T) {
 		t.Fatalf("pools are not listed by DNN in order: %q", got)
 	}
 }
+
+// choosingPDR is a downlink PDR asking the UPF to choose the UE address from the pool of
+// the Network Instance it names.
+func choosingPDR(pdrID uint16, networkInstance string) *ie.IE {
+	return ie.NewCreatePDR(
+		ie.NewPDRID(pdrID),
+		ie.NewPrecedence(establishedPrecedence),
+		ie.NewPDI(
+			ie.NewSourceInterface(ie.SrcInterfaceCore),
+			ie.NewNetworkInstance(networkInstance),
+			chooseUEAddress(),
+		),
+		ie.NewFARID(downlinkFARID),
+	)
+}
+
+// perDNNConn is an association whose UPF allocates from a /30 per DNN, with a session
+// whose address the control plane assigned, so that it holds none from the pools.
+func perDNNConn(t *testing.T) (*PFCPConn, *IPPools, uint64) {
+	t.Helper()
+
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, tinyPoolInternet}, {dnnIMS, tinyPoolCIDR}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pConn := establishingConn(t, nil)
+	pConn.upf.ippool = pools
+
+	return pConn, pools, establishStaticSession(t, pConn, corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
+}
+
+// A modification refused while it is being parsed must give back the address it
+// reserved: the control plane was never told of it, and with a pool per DNN it would
+// refuse a retry naming the other Network Instance with errPoolMismatch.
+func TestARefusedModificationReleasesTheAddressItReserved(t *testing.T) {
+	pConn, pools, localSEID := perDNNConn(t)
+
+	refuseModification(t, pConn, localSEID, errPoolMismatch,
+		choosingPDR(secondPDRID, dnnInternet), choosingPDR(secondPDRID+1, dnnIMS))
+
+	if pools.Holds(localSEID) {
+		t.Fatal("the refused modification left the session holding the address it reserved")
+	}
+
+	modifySession(t, pConn, localSEID, choosingPDR(secondPDRID+1, dnnIMS))
+
+	if !pools.For(dnnIMS).Holds(localSEID) {
+		t.Fatal("the corrected retry did not allocate from the pool of its Network Instance")
+	}
+}
+
+// An address the session held before a refused modification is the one the control
+// plane knows, so the refusal must leave it with the session.
+func TestARefusedModificationKeepsTheAddressTheSessionHeld(t *testing.T) {
+	pConn, pools, localSEID := perDNNConn(t)
+
+	modifySession(t, pConn, localSEID, choosingPDR(secondPDRID, dnnInternet))
+
+	held, err := pools.For(dnnInternet).LookupOrAllocIP(localSEID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refuseModification(t, pConn, localSEID, errPoolMismatch, choosingPDR(secondPDRID+1, dnnIMS))
+
+	if again, err := pools.Allocate(dnnInternet, localSEID); err != nil || !again.Equal(held) {
+		t.Fatalf("the refused modification took the session's address: got %v, %v; want %v", again, err, held)
+	}
+}

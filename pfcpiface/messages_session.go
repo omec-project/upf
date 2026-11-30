@@ -388,9 +388,22 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// still being parsed has changed nothing to put back.
 	var rollBack func()
 
+	// Whether the session held a UE address before this message, set once it is found.
+	// Parsing a CHOOSE PDR reserves one for a session that has none, and a refused
+	// message has to leave the session as if it had not been received (TS 29.244 clause
+	// 6.3.3.3). Kept, the address is one the control plane was never told of -- and, with
+	// a pool per DNN, one from the pool of a Network Instance the retry may not name,
+	// which Allocate then refuses.
+	heldAddress := true
+
 	sendError := func(err error) (message.Message, error) {
 		if rollBack != nil {
 			rollBack()
+		} else if !heldAddress {
+			// Only before the datapath was written: after it, a rule the rollback did not
+			// remove may still match the address, and handing it to another UE is the
+			// worse failure, so the session keeps it until it is deleted.
+			upf.ippool.Release(smreq.SEID())
 		}
 
 		logger.PfcpLog.Errorln(err)
@@ -448,6 +461,7 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	}
 
 	remoteSEID = session.remoteSEID
+	heldAddress = upf.ippool.Holds(localSEID)
 
 	// Checked before the first side effect: parsing a CHOOSE PDR allocates an address.
 	if pConn.IsShutdown() {
