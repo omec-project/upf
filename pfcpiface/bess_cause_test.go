@@ -341,3 +341,26 @@ func TestSendMsgToUPFWithCompletionReportsABatchThatFinished(t *testing.T) {
 		t.Error("a batch the datapath answered is reported as not finished")
 	}
 }
+
+// A batch whose RPCs failed joins in time -- the workers all return -- but the datapath
+// answered none of them, so it may hold any of the rules, or come to once a late RPC
+// lands. Reported as finished, a caller that releases a UE address on a finished removal
+// would hand another UE an address a surviving rule still matches. The cause is the
+// accepted one TestSendMsgToUPFDoesNotRejectARuleWhoseRPCDidNotComplete requires.
+func TestSendMsgToUPFWithCompletionDoesNotFinishABatchWhoseRPCsFailed(t *testing.T) {
+	for _, method := range []upfMsgType{upfMsgTypeAdd, upfMsgTypeDel} {
+		for _, rules := range []PacketForwardingRules{
+			{pdrs: []pdr{{}}},
+			{fars: []far{{}}},
+			{qers: []qer{{}}},
+		} {
+			b := answeringBess(nil, status.Error(codes.DeadlineExceeded, "context deadline exceeded"))
+
+			cause, finished := b.SendMsgToUPFWithCompletion(method, rules, PacketForwardingRules{})
+			if cause != ie.CauseRequestAccepted || finished {
+				t.Errorf("SendMsgToUPFWithCompletion(%d, %+v) = (%d, %t) for RPCs that failed, "+
+					"want (%d, false)", method, rules, cause, finished, ie.CauseRequestAccepted)
+			}
+		}
+	}
+}

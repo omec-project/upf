@@ -243,7 +243,7 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 		qers: addQERs,
 	}
 
-	cause := upf.SendMsgToUPF(upfMsgTypeAdd, session.PacketForwardingRules, updated)
+	cause, addFinished := upf.SendMsgToUPFWithCompletion(upfMsgTypeAdd, session.PacketForwardingRules, updated)
 	if cause == ie.CauseRequestRejected {
 		// The batch reported a failure, which means it completed and some of its rules
 		// may be programmed. Take them out before forgetting the session: nothing else
@@ -253,13 +253,14 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 		// report it to.
 		delCause, finished := upf.SendMsgToUPFWithCompletion(
 			upfMsgTypeDel, session.PacketForwardingRules, PacketForwardingRules{})
-		if !finished {
-			// A removal that ran out of time may have left any of the rules the refused
+		if !addFinished || !finished {
+			// A removal that did not finish may have left any of the rules the refused
 			// batch programmed, and once the session is forgotten nothing names them: the
-			// control plane has no F-SEID to delete. So the session is stored after all,
-			// holding its rules and -- where this UPF allocates it -- its UE address, and
-			// the association teardown removes it like any other. The establishment is
-			// still refused.
+			// control plane has no F-SEID to delete. Nor does a finished one help when the
+			// batch itself did not finish: a rule whose RPC failed can still land after
+			// the removal has. So the session is stored after all, holding its rules and
+			// -- where this UPF allocates it -- its UE address, and the association
+			// teardown removes it like any other. The establishment is still refused.
 			logger.PfcpLog.Warnln("the rollback of a rejected session did not finish; " +
 				"keeping the session until the association is torn down")
 
@@ -386,7 +387,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// Set just before the modification is written to the datapath, and consulted by
 	// every refusal after it. Nil until then, because a message refused while it is
 	// still being parsed has changed nothing to put back. It reports whether the
-	// datapath confirmed both of its writes: finished, and neither refused.
+	// datapath is known to hold nothing the message wrote: the message's own write
+	// finished, and both of the rollback's were confirmed -- finished, and neither
+	// refused.
 	var rollBack func() bool
 
 	// Whether the session held a UE address before this message, set once it is found.
@@ -661,6 +664,12 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// The cost is a window rather than a wrong state: an updated rule that points at a
 	// rule this message created is left pointing at nothing until the restore lands one
 	// batch later, and a packet reaching it is dropped for that moment.
+	//
+	// writeFinished is whether the message's own write finished. One that did not may
+	// still have a PDR add in flight, which can land after both rollback batches have
+	// finished -- and install a rule matching an address this message reserved.
+	var writeFinished bool
+
 	rollBack = func() bool {
 		// What the rollback removes: the rules this message created, and the rules it
 		// updated onto a datapath entry other than the one the session's own version
@@ -734,11 +743,13 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 				"the refused modification's version of them, F-SEID:", localSEID)
 		}
 
-		return delFinished && modFinished &&
+		return writeFinished && delFinished && modFinished &&
 			delCause != ie.CauseRequestRejected && modCause != ie.CauseRequestRejected
 	}
 
-	cause := upf.SendMsgToUPF(upfMsgTypeMod, session.PacketForwardingRules, updated)
+	cause, finished := upf.SendMsgToUPFWithCompletion(upfMsgTypeMod, session.PacketForwardingRules, updated)
+	writeFinished = finished
+
 	if cause == ie.CauseRequestRejected {
 		return sendError(ErrWriteToDatapath)
 	}

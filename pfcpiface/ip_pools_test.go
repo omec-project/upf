@@ -379,3 +379,23 @@ func TestAnUnconfirmedRollbackKeepsTheAddressItReserved(t *testing.T) {
 		t.Fatal("the session gave back an address a rule the rollback may not have removed still matches")
 	}
 }
+
+// A modification whose own write did not finish may still have the add of its PDR in
+// flight, and that add can land after both rollback batches have finished. So even a
+// confirmed rollback leaves the session the address that PDR matches.
+func TestARollbackAfterAnUnfinishedWriteKeepsTheAddressItReserved(t *testing.T) {
+	pConn, pools, dp, localSEID := perDNNConn(t)
+	dp.unfinishedNextWrite = true
+
+	refuseModification(t, pConn, localSEID, errNotFound,
+		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+
+	if len(dp.calls) != 3 {
+		t.Fatalf("the modification made %d datapath calls, expected its write and the two of "+
+			"the rollback", len(dp.calls))
+	}
+
+	if !pools.For(dnnInternet).Holds(localSEID) {
+		t.Fatal("the session gave back an address a PDR add still in flight may come to match")
+	}
+}

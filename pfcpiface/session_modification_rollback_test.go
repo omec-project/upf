@@ -25,15 +25,17 @@ type dpCall struct {
 }
 
 // recordingDP records every write and can refuse one of them. The rollback's own writes
-// are accepted, so what a test reads back is the rollback the handler asked for; with
-// unfinished set, every write after a refusal is accepted without finishing, which is how
-// bess answers a batch that ran out of time.
+// are accepted, so what a test reads back is the rollback the handler asked for. With
+// unfinished set every write it accepts is answered as not finished, and with
+// unfinishedNextWrite only the next one -- which is how bess answers a batch that ran out
+// of time or whose RPCs failed.
 type recordingDP struct {
 	fakeDP
 
-	calls           []dpCall
-	refuseNextWrite bool
-	unfinished      bool
+	calls               []dpCall
+	refuseNextWrite     bool
+	unfinished          bool
+	unfinishedNextWrite bool
 }
 
 func (d *recordingDP) SendMsgToUPF(method upfMsgType, rules, updated PacketForwardingRules) uint8 {
@@ -49,6 +51,11 @@ func (d *recordingDP) SendMsgToUPFWithCompletion(
 	if d.refuseNextWrite {
 		d.refuseNextWrite = false
 		return ie.CauseRequestRejected, true
+	}
+
+	if d.unfinishedNextWrite {
+		d.unfinishedNextWrite = false
+		return ie.CauseRequestAccepted, false
 	}
 
 	return ie.CauseRequestAccepted, !d.unfinished
