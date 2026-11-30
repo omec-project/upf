@@ -151,6 +151,11 @@
         "enable_ue_ip_alloc": false,
         // "use_fqdn": "true",
         // "hostname": "upf-0",
-        "ue_ip_pool": "10.250.0.0/16"
+        // [Optional] Used when enable_ue_ip_alloc is true: one pool per DNN, selected by the
+        // Network Instance of the PDI. Pools must not overlap.
+        "ue_ip_pools": [
+            {"dnn": "internet", "pool": "10.250.0.0/16"}
+            // , {"dnn": "ims", "pool": "10.251.0.0/16"}
+        ]
     }
 }

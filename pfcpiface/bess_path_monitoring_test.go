@@ -139,7 +139,7 @@ func newSessionFARs(t *testing.T, seid uint64) sessionFARs {
 	accessFwd := func(extra ...*ie.IE) *ie.IE {
 		return ie.NewUpdateForwardingParameters(append([]*ie.IE{
 			ie.NewDestinationInterface(ie.DstInterfaceAccess),
-			ie.NewNetworkInstance("internet"),
+			ie.NewNetworkInstance(dnnInternet),
 		}, extra...)...)
 	}
 
@@ -149,7 +149,7 @@ func newSessionFARs(t *testing.T, seid uint64) sessionFARs {
 			ie.NewApplyAction(ActionForward),
 			ie.NewForwardingParameters(
 				ie.NewDestinationInterface(ie.DstInterfaceCore),
-				ie.NewNetworkInstance("internet"),
+				ie.NewNetworkInstance(dnnInternet),
 			),
 		), seid, create),
 		dlCreated: pfcpFAR(t, ie.NewCreateFAR(

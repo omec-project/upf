@@ -74,6 +74,16 @@ func (i *IPPool) LookupOrAllocIP(seid uint64) (net.IP, error) {
 	return ipVal, nil
 }
 
+// Holds reports whether the pool holds an address for seid.
+func (i *IPPool) Holds(seid uint64) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	_, ok := i.inventory[seid]
+
+	return ok
+}
+
 // Release returns the address held for seid to the pool and reports whether there was
 // one to return. The inventory is the only record of an allocation that every session
 // carries for as long as it exists, which is why the release is keyed by SEID: a

@@ -1,0 +1,266 @@
+// Copyright (C) 2026 Intel Corporation
+// SPDX-License-Identifier: Apache-2.0
+
+package pfcpiface
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/wmnsk/go-pfcp/ie"
+)
+
+const (
+	dnnInternet  = "internet"
+	dnnIMS       = "ims"
+	poolInternet = "10.250.0.0/16"
+	poolIMS      = "10.251.0.0/16"
+)
+
+// singlePool wraps one pool as the pool of PDIs without a Network Instance; nil stays
+// nil, which is a deployment without UPF-side allocation.
+func singlePool(pool *IPPool) *IPPools {
+	if pool == nil {
+		return nil
+	}
+
+	return &IPPools{byDNN: map[string]*IPPool{"": pool}, all: []*IPPool{pool}}
+}
+
+func TestNewIPPools_Validation(t *testing.T) {
+	tests := []struct {
+		name    string
+		pools   []UEIPPoolInfo
+		wantErr bool
+	}{
+		{"no pools", nil, true},
+		{"one pool", []UEIPPoolInfo{{dnnInternet, poolInternet}}, false},
+		{"two pools", []UEIPPoolInfo{{dnnInternet, poolInternet}, {dnnIMS, poolIMS}}, false},
+		{"bad cidr", []UEIPPoolInfo{{dnnIMS, "nope"}}, true},
+		{"empty dnn", []UEIPPoolInfo{{"", poolIMS}}, true},
+		{"duplicate dnn", []UEIPPoolInfo{{dnnIMS, poolIMS}, {"IMS", "10.252.0.0/16"}}, true},
+		{"overlap", []UEIPPoolInfo{{"a", poolInternet}, {"b", "10.250.0.0/24"}}, true},
+		{"ipv6", []UEIPPoolInfo{{dnnIMS, "2001:db8::/120"}}, true},
+		{"ipv4-mapped ipv6", []UEIPPoolInfo{{dnnIMS, "::ffff:10.251.0.0/120"}}, true},
+		{"slash 30", []UEIPPoolInfo{{dnnIMS, "10.251.0.0/30"}}, false},
+		{"slash 31", []UEIPPoolInfo{{dnnIMS, "10.251.0.0/31"}}, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewIPPools(tt.pools); (err != nil) != tt.wantErr {
+				t.Fatalf("NewIPPools() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestIPPools_ForSelectsByNetworkInstance(t *testing.T) {
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, poolInternet}, {dnnIMS, poolIMS}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ims := pools.For(dnnIMS)
+	if ims == nil || ims == pools.For(dnnInternet) || pools.For("IMS.") != ims {
+		t.Error("the ims network instance did not select its own pool, case- and dot-insensitively")
+	}
+
+	if pools.For("") != nil || pools.For("other") != nil {
+		t.Error("a network instance without a pool must get none")
+	}
+
+	var none *IPPools
+	if none.For(dnnIMS) != nil || none.Release(1) {
+		t.Error("a nil IPPools must have no pool and release nothing")
+	}
+}
+
+func TestIPPools_ReleaseFindsThePoolOfTheSession(t *testing.T) {
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/30"}, {dnnIMS, "10.251.0.0/30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ip, err := pools.For(dnnIMS).LookupOrAllocIP(7)
+	if err != nil || !ip.Equal([]byte{10, 251, 0, 1}) {
+		t.Fatalf("ims allocation = %v, %v; expected 10.251.0.1", ip, err)
+	}
+
+	if !pools.Release(7) {
+		t.Fatal("Release found no address for a session that holds one")
+	}
+
+	if pools.Release(7) {
+		t.Fatal("Release reported an address twice")
+	}
+}
+
+func TestParsePDI_AllocatesFromThePoolOfTheNetworkInstance(t *testing.T) {
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/24"}, {dnnIMS, "10.251.0.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pdi := func(ni string) []*ie.IE {
+		ies := []*ie.IE{ie.NewUEIPAddress(0x10, "", "", 0, 0), ie.NewSourceInterface(ie.SrcInterfaceCore)}
+		if ni != "" {
+			ies = append(ies, ie.NewNetworkInstance(ni))
+		}
+
+		return ies
+	}
+
+	for ni, want := range map[string]uint32{
+		dnnIMS:      ip2int([]byte{10, 251, 0, 1}),
+		dnnInternet: ip2int([]byte{10, 250, 0, 1}),
+	} {
+		p := pdr{fseID: uint64(len(ni)) + 1}
+		if err := p.parsePDI(pdi(ni), nil, pools); err != nil {
+			t.Fatalf("network instance %q: %v", ni, err)
+		}
+
+		if p.ueAddress != want {
+			t.Errorf("network instance %q got %s, want %s", ni, int2ip(p.ueAddress), int2ip(want))
+		}
+	}
+
+	for _, ni := range []string{"", "other"} {
+		p := pdr{fseID: 99}
+		if err := p.parsePDI(pdi(ni), nil, pools); err == nil {
+			t.Errorf("expected an error for network instance %q, which has no pool, got none", ni)
+		}
+	}
+}
+
+func TestIPPools_ReleaseFreesEveryPoolHoldingTheSession(t *testing.T) {
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/30"}, {dnnIMS, "10.251.0.0/30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dnn := range []string{dnnInternet, dnnIMS} {
+		if _, err := pools.For(dnn).LookupOrAllocIP(9); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !pools.Release(9) {
+		t.Fatal("Release found no address")
+	}
+
+	for _, dnn := range []string{dnnInternet, dnnIMS} {
+		if pools.For(dnn).Release(9) {
+			t.Errorf("the %s pool still held an address after Release", dnn)
+		}
+	}
+}
+
+func TestIPPools_ForNetworkInstanceForms(t *testing.T) {
+	two, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, poolInternet}, {dnnIMS, poolIMS}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if two.For(dnnIMS+".mnc001.mcc001.gprs") != two.For(dnnIMS) || two.For(dnnIMS) == nil {
+		t.Error("a full APN must select the pool of its Network Identifier")
+	}
+
+	if two.For(dnnIMS+".nid0123456789A.mnc001.mcc001.gprs") != two.For(dnnIMS) {
+		t.Error("a full SNPN DNN must select the pool of its Network Identifier")
+	}
+
+	one, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, poolInternet}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if one.For("") != one.For(dnnInternet) || one.For("") == nil {
+		t.Error("a missing Network Instance must select the only pool")
+	}
+
+	if one.For("other") != nil {
+		t.Error("an unknown Network Instance must get no pool")
+	}
+}
+
+func TestIPPools_LegacyPoolServesEveryNetworkInstance(t *testing.T) {
+	// A Conf built in code, as NewUPF receives it, still carrying the legacy key.
+	conf := Conf{CPIface: CPIfaceInfo{EnableUeIPAlloc: true, UEIPPool: poolInternet}}
+	if err := migrateLegacyUEIPPool(&conf); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy, err := newIPPoolsFromConf(conf.CPIface)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	only := legacy.For(dnnInternet)
+	if only == nil || legacy.For("") != only || legacy.For("default") != only || legacy.For(dnnIMS) != only {
+		t.Error("the pool of a legacy ue_ip_pool must serve every Network Instance")
+	}
+
+	// Migrating twice, as LoadConfigFile and then NewUPF do, changes nothing more.
+	before := conf.CPIface
+	if err := migrateLegacyUEIPPool(&conf); err != nil || len(conf.CPIface.UEIPPools) != 1 ||
+		conf.CPIface.UEIPPools[0] != before.UEIPPools[0] || !conf.CPIface.ueIPPoolLegacy {
+		t.Fatalf("a second migration changed the configuration: %+v, %v", conf.CPIface, err)
+	}
+
+	strict, err := newIPPoolsFromConf(CPIfaceInfo{UEIPPools: []UEIPPoolInfo{{dnnInternet, poolInternet}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strict.For("default") != nil {
+		t.Error("a single ue_ip_pools entry must not serve another Network Instance")
+	}
+}
+
+func TestIPPools_AllocateKeepsASessionToOnePool(t *testing.T) {
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, "10.250.0.0/30"}, {dnnIMS, "10.251.0.0/30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := pools.Allocate(dnnIMS, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := pools.Allocate("IMS", 5)
+	if err != nil || !again.Equal(first) {
+		t.Fatalf("a second CHOOSE PDR of the same Network Instance got %v, %v; want %v", again, err, first)
+	}
+
+	if _, err := pools.Allocate(dnnInternet, 5); !errors.Is(err, errPoolMismatch) {
+		t.Fatalf("a CHOOSE PDR of another Network Instance got %v, want errPoolMismatch", err)
+	}
+
+	if pools.For(dnnInternet).Holds(5) {
+		t.Fatal("the refused allocation took an address")
+	}
+
+	if _, err := pools.Allocate("other", 6); !errors.Is(err, errNoPoolForNetworkInstance) {
+		t.Fatalf("an unknown Network Instance got %v, want errNoPoolForNetworkInstance", err)
+	}
+
+	var none *IPPools
+	if _, err := none.Allocate(dnnIMS, 6); err == nil {
+		t.Fatal("allocation without pools must fail")
+	}
+}
+
+func TestIPPools_StringIsSorted(t *testing.T) {
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, poolInternet}, {dnnIMS, poolIMS}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := pools.String()
+	if ims, internet := strings.Index(got, "[ims]"), strings.Index(got, "[internet]"); ims < 0 || internet < ims {
+		t.Fatalf("pools are not listed by DNN in order: %q", got)
+	}
+}

@@ -83,6 +83,67 @@ func TestLoadConfigFile(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy ue_ip_pool becomes a pool for cpiface.dnn", func(t *testing.T) {
+		confPath := t.TempDir() + "/conf.jsonc"
+		mustWriteStringToDisk(`{"mode": "dpdk", "cpiface": {"dnn": "ims", "enable_ue_ip_alloc": true, "ue_ip_pool": "10.250.0.0/16"}}`, confPath)
+
+		conf, err := LoadConfigFile(confPath)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []UEIPPoolInfo{{Dnn: "ims", Pool: "10.250.0.0/16"}}
+		if len(conf.CPIface.UEIPPools) != 1 || conf.CPIface.UEIPPools[0] != want[0] {
+			t.Fatalf("expected pools %v, got %v", want, conf.CPIface.UEIPPools)
+		}
+		if !conf.CPIface.ueIPPoolLegacy || conf.CPIface.UEIPPool != "" {
+			t.Fatal("a migrated ue_ip_pool must be marked legacy and cleared")
+		}
+	})
+
+	t.Run("ue_ip_pools is not marked legacy", func(t *testing.T) {
+		confPath := t.TempDir() + "/conf.jsonc"
+		mustWriteStringToDisk(`{"mode": "dpdk", "cpiface": {"enable_ue_ip_alloc": true, "ue_ip_pools": [{"dnn": "ims", "pool": "10.251.0.0/16"}]}}`, confPath)
+
+		conf, err := LoadConfigFile(confPath)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if conf.CPIface.ueIPPoolLegacy {
+			t.Fatal("a ue_ip_pools configuration must not be marked legacy")
+		}
+	})
+
+	t.Run("enable_ue_ip_alloc without a pool is refused", func(t *testing.T) {
+		confPath := t.TempDir() + "/conf.jsonc"
+		mustWriteStringToDisk(`{"mode": "dpdk", "cpiface": {"enable_ue_ip_alloc": true}}`, confPath)
+
+		if _, err := LoadConfigFile(confPath); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+
+	t.Run("legacy ue_ip_pool defaults to dnn internet", func(t *testing.T) {
+		confPath := t.TempDir() + "/conf.jsonc"
+		mustWriteStringToDisk(`{"mode": "dpdk", "cpiface": {"enable_ue_ip_alloc": true, "ue_ip_pool": "10.250.0.0/16"}}`, confPath)
+
+		conf, err := LoadConfigFile(confPath)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(conf.CPIface.UEIPPools) != 1 || conf.CPIface.UEIPPools[0].Dnn != "internet" {
+			t.Fatalf("unexpected pools %v", conf.CPIface.UEIPPools)
+		}
+	})
+
+	t.Run("ue_ip_pool together with ue_ip_pools is refused", func(t *testing.T) {
+		confPath := t.TempDir() + "/conf.jsonc"
+		mustWriteStringToDisk(`{"mode": "dpdk", "cpiface": {"ue_ip_pool": "10.250.0.0/16", "ue_ip_pools": [{"dnn": "ims", "pool": "10.251.0.0/16"}]}}`, confPath)
+
+		if _, err := LoadConfigFile(confPath); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+
 	t.Run("all sample configs must be valid", func(t *testing.T) {
 		paths := []string{
 			"../conf/upf.jsonc",
@@ -195,8 +256,8 @@ func TestLoadConfigFileWithDoubleSlashInAString(t *testing.T) {
 				t.Errorf("notify_sockaddr = %q, want %q", conf.NotifySockAddr, "/pod-share//notifycp")
 			}
 
-			if conf.CPIface.Dnn != "internet" {
-				t.Errorf("cpiface.dnn = %q, want %q: the setting after the string was lost", conf.CPIface.Dnn, "internet")
+			if conf.CPIface.Dnn != dnnInternet {
+				t.Errorf("cpiface.dnn = %q, want %q: the setting after the string was lost", conf.CPIface.Dnn, dnnInternet)
 			}
 		})
 	}

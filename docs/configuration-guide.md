@@ -1,6 +1,7 @@
 <!--
-SPDX-License-Identifier: Apache-2.0
+Copyright (C) 2026 Intel Corporation
 Copyright 2022-present Open Networking Foundation
+SPDX-License-Identifier: Apache-2.0
 -->
 
 # Configuration Guide
@@ -25,7 +26,7 @@ These are configurations commonly shared between P4-UPF and BESS-UPF.
 | `enable_end_marker` | false | No | |
 | `enable_gtpu_path_monitoring` | false | No | |
 | `cpiface.enable_ue_ip_alloc` | false | No | Whether to enable UPF-based UE IP allocation |
-| `cpiface.ue_ip_pool` | - | Yes for P4-UPF or when `enable_ue_ip_alloc` is set | IP pool from which we allocate UE IP address |
+| `cpiface.ue_ip_pools` | - | Yes when `enable_ue_ip_alloc` is set | List of `{"dnn": ..., "pool": ...}` entries, one IP pool per DNN (e.g. `internet`, `ims`) from which we allocate UE IP addresses. The pool is chosen by the Network Instance IE of the PDI (case-insensitive; a trailing dot and an APN/DNN Operator Identifier suffix such as `.mnc001.mcc001.gprs` or, for an SNPN, `.nid<NID>.mnc001.mcc001.gprs` are ignored). A PDI without a Network Instance uses the pool when only one is configured. Pools must be IPv4 CIDRs of at least a /30, must not overlap, and a DNN may appear once. A session whose Network Instance matches no entry is rejected, as is one whose PDRs would take IPv4 addresses from two pools. The former single `cpiface.ue_ip_pool` string is deprecated: when set alone it is used as the pool of `cpiface.dnn` (or `internet` if unset) and, as before, of every other Network Instance too, and a warning is logged; combining it with `ue_ip_pools` is an error |
 | `cpiface.dnn` | - | No | Data Network Name to use during PFCP Association |
 
 ### BESS-UPF specific configurations

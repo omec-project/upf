@@ -60,6 +60,7 @@ func TestUPFBasedUeIPAllocation(t *testing.T) {
 				ie.NewSourceInterface(ie.SrcInterfaceCore),
 				// indicate UP to allocate UE IP Address
 				ie.NewUEIPAddress(0x10, "", "", 0, 0),
+				ie.NewNetworkInstance(UEDnn),
 				ie.NewSDFFilter(testcase.input.sdfFilter, "", "", "", 1),
 			),
 			ie.NewFARID(2),
@@ -628,6 +629,7 @@ func TestUeIPIsReleasedWhenTheDatapathRefusesTheSession(t *testing.T) {
 			ie.NewPDI(
 				ie.NewSourceInterface(ie.SrcInterfaceCore),
 				ie.NewUEIPAddress(0x10, "", "", 0, 0),
+				ie.NewNetworkInstance(UEDnn),
 				ie.NewSDFFilter(sdfFilterUDP80, "", "", "", 1),
 			),
 			ie.NewFARID(2),

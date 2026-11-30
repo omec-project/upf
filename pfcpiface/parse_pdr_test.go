@@ -127,7 +127,7 @@ func Test_parsePDR(t *testing.T) {
 				t.Fatalf("failed to create IP pool: %v", err)
 			}
 
-			err = mockPDR.parsePDR(scenario.input, FSEID, mockMapPFD, mockIPPool)
+			err = mockPDR.parsePDR(scenario.input, FSEID, mockMapPFD, singlePool(mockIPPool))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -173,7 +173,7 @@ func TestParsePDRShouldError(t *testing.T) {
 				t.Fatalf("failed to create IP pool: %v", err)
 			}
 
-			err = mockPDR.parsePDR(scenario.input, FSEID, mockMapPFD, mockIPPool)
+			err = mockPDR.parsePDR(scenario.input, FSEID, mockMapPFD, singlePool(mockIPPool))
 			if err == nil {
 				t.Fatal("expected an error, but got nil")
 			}
@@ -712,7 +712,7 @@ func Test_pdr_parsePDI(t *testing.T) {
 	type args struct {
 		pdiIEs  []*ie.IE
 		appPFDs map[string]appPFD
-		ippool  *IPPool
+		ippool  *IPPools
 	}
 
 	tests := []struct {
