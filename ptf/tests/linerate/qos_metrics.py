@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2021 Open Networking Foundation
 
+import json
+import math
 import time
 
 from common import *
@@ -23,6 +25,26 @@ from ptf import testutils
 # tag the payload, which survives the UPF's GTP-U encapsulation; plain flow
 # stats tag the IP header, which doesn't.
 PG_ID = 0
+
+# Limits on BESS's FlowMeasure statistics, which measure latency inside the UPF.
+# Its histograms count in 1 us buckets up to 100 us, and count a slower packet
+# in above_range without measuring it, so a percentile can't exceed 100 us. The
+# limits are therefore on the share of packets at or above 100 us, the mean,
+# and the spread of the per-flow percentiles across flows, all inside that
+# range. At this rate each flow gets about 90 packets, too few for its own p99
+# to mean much, so the per-flow percentile checked is p90.
+#
+# The values are placeholders, not yet agreed. On a two-node hardware testbed a
+# healthy UPF measured at most 0.024% of packets with latency >= 100 us and
+# 0.04% with jitter >= 100 us, a mean latency of about 5 us, and 7 us for the
+# flows' p90 latency: see https://github.com/omec-project/upf/issues/1443.
+QUANTILES = [50, 90, 99]
+FLOW_QUANTILE_INDEX = 1  # per-flow p90
+FLOWS_PERCENTILE = 99  # of the flows' per-flow p90s
+MAX_SLOW_SHARE = 0.001  # packets with latency or jitter >= 100 us
+MAX_MEAN_LATENCY_US = 50
+MAX_FLOWS_P90_LATENCY_US = 50
+MAX_FLOWS_P90_JITTER_US = 50
 
 
 class PerFlowQosMetricsTest(TrexTest, GrpcTest):
@@ -111,16 +133,13 @@ class PerFlowQosMetricsTest(TrexTest, GrpcTest):
         print("Running traffic...")
         s_time = time.time()
         self.trex_client.start(ports=[UPF_CORE_PORT], mult="1", duration=DURATION)
-
-        # FIXME: pull QoS metrics at end instead of while traffic running
-        time.sleep(DURATION)
-        if self.trex_client.is_traffic_active():
-            stats = self.getSessionStats(q=[90, 99, 99.9], quiet=True)
-
-            postDlQos = stats["postDlQos"]
-
-        self.trex_client.wait_on_traffic(ports=[UPF_ACCESS_PORT])
+        self.trex_client.wait_on_traffic(ports=[UPF_CORE_PORT])
         print(f"Duration was {time.time() - s_time}")
+
+        # Read after the traffic, so the stats cover all of it. The flip in
+        # getSessionStats waits for packets still in BESS to drain.
+        stats = self.getSessionStats(q=QUANTILES, quiet=True)
+
         trex_stats = self.trex_client.get_stats()
 
         flow_stats = get_flow_stats(PG_ID, trex_stats)
@@ -134,27 +153,75 @@ class PerFlowQosMetricsTest(TrexTest, GrpcTest):
             f"Didn't receive all packets; sent {sent_packets}, received {recv_packets}",
         )
 
-        for fseid in postDlQos:
-            lat = fseid["latency"]["percentileValuesNs"]
-            jitter = fseid["jitter"]["percentileValuesNs"]
+        summary = {key: summarize(stats[key]) for key in ("preQos", "postDlQos")}
+        print("QOS-METRICS " + json.dumps(summary))
 
-            # 99th %ile latency < 100 us
+        dl = summary["postDlQos"]
+        self.assertGreater(dl["flows"], 0, "BESS returned no downlink QoS stats")
+
+        for hist in ("latency", "jitter"):
             self.assertLessEqual(
-                int(lat[1]) / 1000,
-                100,
-                f"99th %ile latency was higher than 100 us! Was {int(lat[1]) / 1000} us",
+                dl[hist]["slow_share"],
+                MAX_SLOW_SHARE,
+                f"{dl[hist]['slow_packets']} of {dl[hist]['packets']} packets had "
+                f"{hist} of 100 us or more",
             )
 
-            # 99.9th %ile latency < 200 us
-            self.assertLessEqual(
-                int(lat[2]) / 1000,
-                200,
-                f"99.9th %ile latency was higher than 200 us! Was {int(lat[2]) / 1000} us",
-            )
+        self.assertLessEqual(
+            dl["latency"]["mean_us"],
+            MAX_MEAN_LATENCY_US,
+            f"Mean latency was {dl['latency']['mean_us']} us",
+        )
+        self.assertLessEqual(
+            dl["latency"]["flows_p90_us"],
+            MAX_FLOWS_P90_LATENCY_US,
+            f"{FLOWS_PERCENTILE}% of flows had a p90 latency up to "
+            f"{dl['latency']['flows_p90_us']} us",
+        )
+        self.assertLessEqual(
+            dl["jitter"]["flows_p90_us"],
+            MAX_FLOWS_P90_JITTER_US,
+            f"{FLOWS_PERCENTILE}% of flows had a p90 jitter up to "
+            f"{dl['jitter']['flows_p90_us']} us",
+        )
 
-            # 99th% jitter < 100 us
-            self.assertLessEqual(
-                int(jitter[1]) / 1000,
-                100,
-                f"99th %ile jitter was higher than 100 us! Was {int(jitter[1]) / 1000} us",
-            )
+
+def percentile(values, p):
+    """Nearest-rank percentile of a non-empty list."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
+
+
+def summarize(flows):
+    """
+    Summarize one FlowMeasure module's per-flow stats, as returned by
+    getSessionStats, across all flows. Times are in us.
+    """
+    if not isinstance(flows, list) or not flows:
+        return {"flows": 0}
+
+    summary = {"flows": len(flows)}
+    for hist in ("latency", "jitter"):
+        h = [f.get(hist, {}) for f in flows]
+        packets = sum(int(x.get("count", 0)) for x in h)
+        slow = sum(int(x.get("aboveRange", 0)) for x in h)
+        total_ns = sum(int(x.get("totalNs", 0)) for x in h)
+        flow_quantiles = [
+            int(x["percentileValuesNs"][FLOW_QUANTILE_INDEX]) / 1000
+            for x in h
+            if len(x.get("percentileValuesNs", [])) > FLOW_QUANTILE_INDEX
+        ]
+
+        summary[hist] = {
+            "packets": packets,
+            "slow_packets": slow,
+            "slow_share": slow / packets if packets else 0,
+            # Counts a packet of 100 us or more as 100 us.
+            "mean_us": total_ns / packets / 1000 if packets else 0,
+            "flows_p90_us": (
+                percentile(flow_quantiles, FLOWS_PERCENTILE) if flow_quantiles else 0
+            ),
+            "max_flow_p90_us": max(flow_quantiles, default=0),
+        }
+
+    return summary
