@@ -259,6 +259,33 @@ func TestIPPools_AllocateKeepsASessionToOnePool(t *testing.T) {
 	}
 }
 
+func TestIPPools_ExhaustedPoolIsAnsweredWithCause79(t *testing.T) {
+	// A /30 has two usable addresses.
+	pools, err := NewIPPools([]UEIPPoolInfo{{dnnIMS, "10.251.0.0/30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for seid := uint64(1); seid <= 2; seid++ {
+		if _, err = pools.Allocate(dnnIMS, seid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err = pools.Allocate(dnnIMS, 3)
+	if !errors.Is(err, errPoolExhausted) {
+		t.Fatalf("the third allocation got %v, want errPoolExhausted", err)
+	}
+
+	if got := refusalCause(err); got != causeAllDynamicAddressesAreOccupied {
+		t.Fatalf("an exhausted pool was answered with cause %d, want %d", got, causeAllDynamicAddressesAreOccupied)
+	}
+
+	if got := refusalCause(errNoPoolForNetworkInstance); got != ie.CauseRequestRejected {
+		t.Fatalf("an unknown Network Instance was answered with cause %d, want %d", got, ie.CauseRequestRejected)
+	}
+}
+
 func TestIPPools_StringIsSorted(t *testing.T) {
 	pools, err := NewIPPools([]UEIPPoolInfo{{dnnInternet, poolInternet}, {dnnIMS, poolIMS}})
 	if err != nil {

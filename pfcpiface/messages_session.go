@@ -1189,10 +1189,16 @@ func (pConn *PFCPConn) keepUnconfirmedRules(localSEID uint64, rules PacketForwar
 // which this UPF does not send.
 var errQueryNotSupported = errors.New("query URR not supported by this UPF")
 
+// causeAllDynamicAddressesAreOccupied is Cause 79 (TS 29.244 clause 8.2.1), which go-pfcp
+// does not define.
+const causeAllDynamicAddressesAreOccupied uint8 = 79
+
 // refusalCause is the cause a refused session message is answered with: "Rule
 // creation/modification Failure" for a URR this UPF cannot store and apply as provisioned,
 // or a PDR its datapath cannot program (clauses 6.3.2.3 and 6.3.3.3), "Service not
-// supported" for a query for usage reports (clause 8.2.1), "Request rejected" otherwise.
+// supported" for a query for usage reports (clause 8.2.1), "All dynamic addresses are
+// occupied" when the UE IP pool of the Network Instance is exhausted (clause 8.2.1),
+// "Request rejected" otherwise.
 func refusalCause(err error) uint8 {
 	var (
 		urr            *urrNotActedOn
@@ -1204,6 +1210,8 @@ func refusalCause(err error) uint8 {
 		return ie.CauseRuleCreationModificationFailure
 	case errors.Is(err, errQueryNotSupported):
 		return ie.CauseServiceNotSupported
+	case errors.Is(err, errPoolExhausted):
+		return causeAllDynamicAddressesAreOccupied
 	default:
 		return ie.CauseRequestRejected
 	}
