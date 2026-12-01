@@ -4,6 +4,7 @@
 package pfcpiface
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -11,6 +12,10 @@ import (
 
 	"github.com/omec-project/upf-epc/logger"
 )
+
+// errPoolExhausted reports that a pool has no free address left; it is answered with
+// cause "All dynamic addresses are occupied" (TS 29.244 clause 8.2.1).
+var errPoolExhausted = errors.New("all dynamic addresses are occupied")
 
 type IPPool struct {
 	mu       sync.Mutex
@@ -60,7 +65,7 @@ func (i *IPPool) LookupOrAllocIP(seid uint64) (net.IP, error) {
 
 	// Check capacity before new allocations.
 	if len(i.freePool) == 0 {
-		return nil, ErrOperationFailedWithReason("IP allocation", "ip pool empty")
+		return nil, fmt.Errorf("IP allocation failed: %w", errPoolExhausted)
 	}
 
 	ip = i.freePool[0]
