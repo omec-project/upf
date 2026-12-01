@@ -39,11 +39,6 @@ GATE_UNMETER = 0x6
 
 QFI_DEFAULT = 9
 
-# Flag represents a collection of possible values to select buffer sides
-# (see FlowMeasure module).
-FLAG_VALUE_A = 0x1
-FLAG_VALUE_B = 0x2
-
 
 class ModuleCommandError(Exception):
     """Raised when a BESS ModuleCommand response reports a non-zero error code."""
@@ -125,13 +120,42 @@ class GrpcTest(BaseTest):
 
         return msg
 
-    def getSessionStats(self, q=None, flag=FLAG_VALUE_A, quiet=False):
+    def _flipFlowMeasurement(self):
+        """
+        Flip the FlowMeasure leader's buffer flag and return the flag it
+        retired, which is then safe to read. BESS waits for packets carrying
+        the old flag to drain before answering.
+        """
+        any = Any()
+        any.Pack(module_msg.FlowMeasureCommandFlipArg())
+
+        response = self.sendModuleCommand(
+            bess_msg.CommandRequest(
+                name="preQosFlowMeasure",
+                cmd="flip",
+                arg=any,
+            )
+        )
+
+        msg = module_msg.FlowMeasureFlipResponse()
+        response.data.Unpack(msg)
+
+        return msg.old_flag
+
+    def getSessionStats(self, q=None, quiet=False):
         """
         Get QoS metrics from 3 different modules directly from BESS-UPF
-        and return back in Python dictionary format
+        and return back in Python dictionary format.
+
+        Flips the FlowMeasure buffers, then reads and clears the one the flip
+        retired, as the PFCP agent does: BESS refuses to read the active one.
+        Traffic after the call is counted in the other buffer, which the next
+        call reads.
         """
         if q is None:
             q = [50, 90, 99]
+
+        flag = self._flipFlowMeasurement()
 
         # Pre-Qos Measurement Module
         qosStatsInResp = self._readFlowMeasurement(
