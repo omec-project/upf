@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wmnsk/go-pfcp/ie"
+	"github.com/wmnsk/go-pfcp/message"
 )
 
 const (
@@ -377,6 +378,89 @@ func TestAnUnconfirmedRollbackKeepsTheAddressItReserved(t *testing.T) {
 
 	if !pools.For(dnnInternet).Holds(localSEID) {
 		t.Fatal("the session gave back an address a rule the rollback may not have removed still matches")
+	}
+}
+
+// unconfirmedRollbackConn is a session whose modification created an allocating PDR and
+// was then refused, with a rollback the datapath did not confirm -- so the PDR may survive,
+// and the session's own rules do not name it. The datapath finishes everything after.
+func unconfirmedRollbackConn(t *testing.T) (*PFCPConn, *IPPools, *recordingDP, uint64) {
+	t.Helper()
+
+	pConn, pools, dp, localSEID := perDNNConn(t)
+	dp.unfinished = true
+
+	refuseModification(t, pConn, localSEID, errNotFound,
+		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+
+	dp.unfinished = false
+	dp.calls = nil
+
+	return pConn, pools, dp, localSEID
+}
+
+// assertRemovesPDR fails unless a removal the datapath was asked for names the PDR.
+func assertRemovesPDR(t *testing.T, dp *recordingDP, pdrID uint32, by string) {
+	t.Helper()
+
+	for _, c := range dp.calls {
+		if c.method != upfMsgTypeDel {
+			continue
+		}
+
+		if _, ok := c.rules.findPDR(pdrID); ok {
+			return
+		}
+	}
+
+	t.Fatalf("%s did not remove PDR %d, which an unconfirmed rollback may have left in the "+
+		"datapath matching the address it released: %+v", by, pdrID, dp.calls)
+}
+
+// The session's deletion has to remove the PDR the rollback may have left, and only then
+// release the address it matches -- or the next UE given it has its traffic matched too.
+func TestTheDeletionAfterAnUnconfirmedRollbackRemovesWhatItMayHaveLeft(t *testing.T) {
+	pConn, pools, dp, localSEID := unconfirmedRollbackConn(t)
+
+	deleteSession(t, pConn, localSEID)
+
+	assertRemovesPDR(t, dp, secondPDRID, "the deletion")
+
+	if pools.Holds(localSEID) {
+		t.Fatal("the deletion kept the address after removing every rule that matched it")
+	}
+}
+
+// The association's teardown is the other way a session goes, and it owes the same.
+func TestTheTeardownAfterAnUnconfirmedRollbackRemovesWhatItMayHaveLeft(t *testing.T) {
+	pConn, pools, dp, localSEID := unconfirmedRollbackConn(t)
+
+	pConn.executeShutdown()
+
+	assertRemovesPDR(t, dp, secondPDRID, "the teardown")
+
+	if pools.Holds(localSEID) {
+		t.Fatal("the teardown kept the address after removing every rule that matched it")
+	}
+}
+
+// A session deleted locally, on a "context not found" answer to a Session Report, is
+// forgotten before its rules are removed, so the address goes back only if that removal
+// finished: otherwise a surviving rule may match it, and nothing is left to remove it.
+func TestALocalDeleteThatDidNotFinishHoldsTheAddress(t *testing.T) {
+	pConn, pools, dp, localSEID := perDNNConn(t)
+	modifySession(t, pConn, localSEID, choosingPDR(secondPDRID, dnnInternet))
+
+	dp.unfinished = true
+
+	err := pConn.handleSessionReportResponse(message.NewSessionReportResponse(0, 0, localSEID, 1, 0,
+		ie.NewCause(ie.CauseSessionContextNotFound)))
+	if err != nil {
+		t.Fatalf("handling a context-not-found report response: %v", err)
+	}
+
+	if !pools.For(dnnInternet).Holds(localSEID) {
+		t.Fatal("a local delete whose removal did not finish released the address")
 	}
 }
 

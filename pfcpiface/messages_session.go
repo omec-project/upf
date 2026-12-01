@@ -386,11 +386,11 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 
 	// Set just before the modification is written to the datapath, and consulted by
 	// every refusal after it. Nil until then, because a message refused while it is
-	// still being parsed has changed nothing to put back. It reports whether the
-	// datapath is known to hold nothing the message wrote: the message's own write
-	// finished, and both of the rollback's were confirmed -- finished, and neither
+	// still being parsed has changed nothing to put back. It returns the rules it
+	// removed, and whether the datapath is known to hold none of them: the message's own
+	// write finished, and both of the rollback's were confirmed -- finished, and neither
 	// refused.
-	var rollBack func() bool
+	var rollBack func() (PacketForwardingRules, bool)
 
 	// Whether the session held a UE address before this message, set once it is found.
 	// Parsing a CHOOSE PDR reserves one for a session that has none, and a refused
@@ -404,10 +404,17 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		// Before the datapath was written there is nothing to undo. After it, the
 		// address goes back only if the rollback is confirmed: a rule it did not remove
 		// may still match the address, and handing that to another UE is the worse
-		// failure, so the session keeps it until it is deleted.
+		// failure, so the session keeps it until it is deleted -- and keeps the rules
+		// too, since the session's own rules do not name them and its deletion would
+		// otherwise release the address while they survive.
 		rolledBack := true
 		if rollBack != nil {
-			rolledBack = rollBack()
+			var removed PacketForwardingRules
+
+			removed, rolledBack = rollBack()
+			if !rolledBack {
+				pConn.keepUnconfirmedRules(smreq.SEID(), removed)
+			}
 		}
 
 		if !heldAddress && rolledBack {
@@ -670,7 +677,7 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// finished -- and install a rule matching an address this message reserved.
 	var writeFinished bool
 
-	rollBack = func() bool {
+	rollBack = func() (PacketForwardingRules, bool) {
 		// What the rollback removes: the rules this message created, and the rules it
 		// updated onto a datapath entry other than the one the session's own version
 		// occupies -- or that have no version of their own before the message at all.
@@ -743,7 +750,7 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 				"the refused modification's version of them, F-SEID:", localSEID)
 		}
 
-		return writeFinished && delFinished && modFinished &&
+		return remove, writeFinished && delFinished && modFinished &&
 			delCause != ie.CauseRequestRejected && modCause != ie.CauseRequestRejected
 	}
 
@@ -968,7 +975,7 @@ func (pConn *PFCPConn) handleSessionDeletionRequest(msg message.Message) (messag
 	// the late removal could then undo. That is why this is decided here and not in
 	// SendMsgToUPF.
 	cause, finished := upf.SendMsgToUPFWithCompletion(
-		upfMsgTypeDel, session.PacketForwardingRules, PacketForwardingRules{})
+		upfMsgTypeDel, session.rulesToRemove(), PacketForwardingRules{})
 	if cause == ie.CauseRequestRejected || !finished {
 		return sendError(ErrWriteToDatapath)
 	}
@@ -1133,17 +1140,23 @@ func (pConn *PFCPConn) handleSessionReportResponse(msg message.Message) error {
 
 		logger.PfcpLog.Warnln("context not found, deleting session locally")
 
-		// The address goes back to the pool before the session is forgotten, because
-		// nothing can return it afterwards. This site already forgets the session before
-		// deleting its rules, so unlike the deletion path the release precedes the
-		// delete; the free queue is FIFO, so the address is not handed out again while
-		// the delete runs unless every other free address is already taken.
-		upf.ippool.Release(seid)
-
 		pConn.RemoveSession(sessItem)
 
-		cause := upf.SendMsgToUPF(
-			upfMsgTypeDel, sessItem.PacketForwardingRules, PacketForwardingRules{})
+		// The address goes back to the pool here or never, because nothing can return
+		// it once the session is forgotten -- but only once the removal of its rules has
+		// finished, as at teardown: a rule a removal that did not finish left behind may
+		// still match it, and another UE given it would have its traffic matched too. A
+		// refused removal is released, as at teardown, because what refuses one is a rule
+		// that was never programmed.
+		cause, finished := upf.SendMsgToUPFWithCompletion(
+			upfMsgTypeDel, sessItem.rulesToRemove(), PacketForwardingRules{})
+		if finished {
+			upf.ippool.Release(seid)
+		} else {
+			logger.PfcpLog.Warnln("the removal of a session deleted locally did not finish; "+
+				"holding its UE address until the process restarts, F-SEID:", seid)
+		}
+
 		if cause == ie.CauseRequestRejected {
 			return errProcess(
 				ErrOperationFailedWithParam("delete session from datapath", "seid", seid))
@@ -1153,6 +1166,23 @@ func (pConn *PFCPConn) handleSessionReportResponse(msg message.Message) error {
 	}
 
 	return nil
+}
+
+// keepUnconfirmedRules records on the stored session the rules a refused modification's
+// rollback could not confirm it removed, so that the session's removal names them. The
+// store holds the session as it was before the modification, which is the version a
+// refusal leaves in place. sessionsMu is held by the caller.
+func (pConn *PFCPConn) keepUnconfirmedRules(localSEID uint64, rules PacketForwardingRules) {
+	session, ok := pConn.store.GetSession(localSEID)
+	if !ok {
+		return
+	}
+
+	session.keepUnconfirmed(rules)
+
+	if err := pConn.store.PutSession(session); err != nil {
+		logger.PfcpLog.Errorf("failed to put PFCP session to store: %v", err)
+	}
 }
 
 // errQueryNotSupported is a query for usage reports in the Session Modification Response,
