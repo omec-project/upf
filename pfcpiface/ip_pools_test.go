@@ -5,6 +5,7 @@ package pfcpiface
 
 import (
 	"errors"
+	"net"
 	"strings"
 	"testing"
 
@@ -484,18 +485,27 @@ func TestARollbackAfterAnUnfinishedWriteKeepsTheAddressItReserved(t *testing.T) 
 	}
 }
 
+// bothRangesAppID names an application whose flow description has a port range on both
+// sides, which the datapath cannot expand into its ternary port rules.
+const bothRangesAppID = "both-ranges"
+
+// bothRangesPFDs are the PFDs of an association that knows bothRangesAppID.
+func bothRangesPFDs() map[string]appPFD {
+	return map[string]appPFD{
+		bothRangesAppID: {
+			appID:     bothRangesAppID,
+			flowDescs: []string{"permit in udp from 10.0.0.0/8 100-200 to assigned 300-400"},
+		},
+	}
+}
+
 // A PDR the datapath cannot program -- an Application ID whose flow description has a port
 // range on both sides -- is refused while it is parsed, before anything reaches the
 // datapath. Refused by the datapath instead, the rollback's delete of it fails too, so the
 // rollback is never confirmed, and the session's every later deletion names it and fails.
 func TestAPDRTheDatapathCannotProgramIsRefusedBeforeItIsWritten(t *testing.T) {
 	pConn, pools, dp, localSEID := perDNNConn(t)
-	pConn.appPFDs = map[string]appPFD{
-		"both-ranges": {
-			appID:     "both-ranges",
-			flowDescs: []string{"permit in udp from 10.0.0.0/8 100-200 to assigned 300-400"},
-		},
-	}
+	pConn.appPFDs = bothRangesPFDs()
 
 	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
 		0, 0, localSEID, 2, 0,
@@ -506,7 +516,7 @@ func TestAPDRTheDatapathCannotProgramIsRefusedBeforeItIsWritten(t *testing.T) {
 				ie.NewSourceInterface(ie.SrcInterfaceCore),
 				ie.NewNetworkInstance(dnnInternet),
 				chooseUEAddress(),
-				ie.NewApplicationID("both-ranges"),
+				ie.NewApplicationID(bothRangesAppID),
 			),
 			ie.NewFARID(downlinkFARID),
 		)))
@@ -551,4 +561,68 @@ func TestAPDRTheDatapathCannotProgramIsRefusedBeforeItIsWritten(t *testing.T) {
 	}
 
 	deleteSession(t, pConn, localSEID)
+}
+
+// An establishment is refused for a PDR the datapath cannot program as a modification
+// is -- "Rule creation/modification Failure", naming the PDR -- and the address an
+// earlier PDR of the request allocated goes back to the pool.
+func TestAnEstablishmentWithAPDRTheDatapathCannotProgramIsRefusedForIt(t *testing.T) {
+	pool, err := NewIPPool(tinyPoolCIDR)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pConn := establishingConn(t, pool)
+	pConn.appPFDs = bothRangesPFDs()
+
+	rsp, err := pConn.handleSessionEstablishmentRequest(message.NewSessionEstablishmentRequest(0, 0, 0, 1, 0,
+		ie.NewNodeID("", "", testRemoteNodeID),
+		ie.NewFSEID(testRemoteSEID, net.ParseIP("127.0.0.1"), nil),
+		ie.NewCreatePDR(
+			ie.NewPDRID(downlinkPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore), chooseUEAddress()),
+			ie.NewFARID(downlinkFARID),
+		),
+		ie.NewCreatePDR(
+			ie.NewPDRID(secondPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore), chooseUEAddress(),
+				ie.NewApplicationID(bothRangesAppID)),
+			ie.NewFARID(downlinkFARID),
+		),
+		downlinkFAR()))
+	if err == nil {
+		t.Fatal("the establishment was accepted, so this test proves nothing")
+	}
+
+	seres, ok := rsp.(*message.SessionEstablishmentResponse)
+	if !ok {
+		t.Fatalf("expected a Session Establishment Response, got %T", rsp)
+	}
+
+	cause, err := seres.Cause.Cause()
+	if err != nil || cause != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("the refusal carries cause %d (%v), expected Rule creation/modification Failure", cause, err)
+	}
+
+	if seres.FailedRuleID == nil {
+		t.Fatal("the refusal names no Failed Rule ID")
+	}
+
+	typ, err := seres.FailedRuleID.RuleIDType()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := seres.FailedRuleID.FailedRuleID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if typ != ie.RuleIDTypePDR || id != secondPDRID {
+		t.Fatalf("the Failed Rule ID is rule %d of type %d, expected PDR %d", id, typ, secondPDRID)
+	}
+
+	assertPoolIsWhole(t, pool, "an establishment refused for a PDR the datapath cannot program")
 }
