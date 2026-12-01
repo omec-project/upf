@@ -1100,9 +1100,10 @@ const errnoNoEntry = 2
 // is created before GRPCJoin's timer starts, so a slow datapath expires the context first
 // and every worker sees DeadlineExceeded while the join itself never times out. The
 // process* functions still return such errors, because their callers log them, and the
-// workers report them as rpcUncertain, so that SendMsgToUPFWithCompletion does not call
-// the batch finished: a caller that releases a UE address on a finished removal must not
-// take a removal nobody answered for one that happened.
+// workers flag them rpcUncertain -- even when a later command is refused -- so that
+// SendMsgToUPFWithCompletion does not call the batch finished: a caller that releases a
+// UE address on a finished removal must not take a removal nobody answered for one that
+// happened.
 var errDatapathRefused = errors.New("the datapath refused the rule")
 
 // refused reports whether the datapath answered and declined.
@@ -1110,25 +1111,30 @@ func refused(err error) bool {
 	return errors.Is(err, errDatapathRefused)
 }
 
-// rpcOutcome is what one worker of a batch reports to GRPCJoin about the rule it sent.
+// rpcOutcome is what one worker of a batch reports to GRPCJoin about the rule it sent. It
+// is a set of flags, because the two things it reports are independent: a worker that
+// lost one command to a failed RPC and then had another refused is both, and reporting
+// only the refusal would have the batch confirmed while the lost command may still land.
 type rpcOutcome uint8
 
 const (
-	// rpcRefused: the datapath declined a command, or the rule could not be translated
-	// or marshalled and was never sent. It is the zero value, so a worker that reports
-	// before it decides reports a rule that was not programmed.
-	rpcRefused rpcOutcome = iota
 	// rpcTaken: the datapath answered every command and took each one.
-	rpcTaken
-	// rpcUncertain: no command was declined, but at least one failed without an answer
-	// -- most often an RPC that did not complete -- so whether the datapath holds the
-	// rule, or still will once the RPC lands, is unknown.
-	rpcUncertain
+	rpcTaken rpcOutcome = 0
+	// rpcRefused: the datapath declined a command, or the rule could not be translated
+	// or marshalled and so was not all sent.
+	rpcRefused rpcOutcome = 1 << 0
+	// rpcUncertain: at least one command failed without an answer -- most often an RPC
+	// that did not complete -- so whether the datapath holds it, or still will once the
+	// RPC lands, is unknown.
+	rpcUncertain rpcOutcome = 1 << 1
 )
 
-// rpcWorker accumulates what one worker learns from the commands it sends.
+// rpcWorker accumulates what one worker learns from the commands it sends. A worker
+// reports w.outcome() on every exit, and sets finished once it has sent every command;
+// any earlier exit is a refusal, together with whatever uncertainty came before it.
 type rpcWorker struct {
 	uncertain bool
+	finished  bool
 }
 
 // stop records the result of one command and reports whether the worker has to give up
@@ -1146,13 +1152,20 @@ func (w *rpcWorker) stop(err error) bool {
 	return false
 }
 
-// outcome is the worker's result once it has sent every command without a refusal.
+// outcome is the worker's result: refused unless it finished, and uncertain if any
+// command it sent went unanswered, whichever way it ended.
 func (w *rpcWorker) outcome() rpcOutcome {
-	if w.uncertain {
-		return rpcUncertain
+	outcome := rpcTaken
+
+	if !w.finished {
+		outcome |= rpcRefused
 	}
 
-	return rpcTaken
+	if w.uncertain {
+		outcome |= rpcUncertain
+	}
+
+	return outcome
 }
 
 // commandOutcome reports what the datapath did with a module command: nil if it took it,
@@ -1214,10 +1227,8 @@ func (b *bess) processPDR(ctx context.Context, arg *anypb.Any, method upfMsgType
 
 func (b *bess) addPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1283,16 +1294,14 @@ func (b *bess) addPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 				return
 			}
 		}
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
 func (b *bess) delPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1340,16 +1349,14 @@ func (b *bess) delPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 				return
 			}
 		}
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
 func (b *bess) addQER(ctx context.Context, done chan<- rpcOutcome, qer qer) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		// Uplink
 		if w.stop(b.handleUplinkQER(ctx, qer)) {
@@ -1360,7 +1367,7 @@ func (b *bess) addQER(ctx context.Context, done chan<- rpcOutcome, qer qer) {
 			return
 		}
 
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
@@ -1485,10 +1492,8 @@ func (b *bess) addApplicationQER(ctx context.Context, gate uint64, srcIface uint
 
 func (b *bess) delQER(ctx context.Context, done chan<- rpcOutcome, qer qer) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var srcIface uint8
 
@@ -1520,7 +1525,7 @@ func (b *bess) delQER(ctx context.Context, done chan<- rpcOutcome, qer qer) {
 			}
 		}
 
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
@@ -1612,10 +1617,8 @@ func (b *bess) setActionValue(f far) uint8 {
 
 func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1661,16 +1664,14 @@ func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 			b.sendPathMonitoring(ctx, upfMsgTypeAdd, register)
 		}
 
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
 func (b *bess) delFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1708,7 +1709,7 @@ func (b *bess) delFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 			b.sendPathMonitoring(ctx, upfMsgTypeDel, unregister)
 		}
 
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
@@ -1736,10 +1737,8 @@ func (b *bess) processSliceMeter(ctx context.Context, arg *anypb.Any, method upf
 
 func (b *bess) addSliceMeter(ctx context.Context, done chan<- rpcOutcome, meterConfig SliceMeterConfig) {
 	go func() {
-		outcome := rpcRefused
-		defer func() { done <- outcome }()
-
 		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg                           *anypb.Any
@@ -1767,7 +1766,7 @@ func (b *bess) addSliceMeter(ctx context.Context, done chan<- rpcOutcome, meterC
 			return
 		}
 
-		outcome = w.outcome()
+		w.finished = true
 	}()
 }
 
@@ -1962,14 +1961,14 @@ func (b *bess) GRPCJoin(
 	for calls > 0 {
 		select {
 		case outcome := <-done:
-			switch outcome {
-			case rpcRefused:
+			if outcome&rpcRefused != 0 {
 				logger.BessLog.Errorln("error making GRPC calls")
 
 				succeeded = false
-			case rpcUncertain:
+			}
+
+			if outcome&rpcUncertain != 0 {
 				confirmed = false
-			case rpcTaken:
 			}
 
 			calls--

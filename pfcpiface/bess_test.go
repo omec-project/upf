@@ -154,3 +154,18 @@ func TestAPDRThatCannotBeExpandedStillReportsItsResult(t *testing.T) {
 		t.Fatal("addPDR reported nothing for a rule it abandoned; the batch cannot complete")
 	}
 }
+
+// One worker can report both flags: a command lost to a failed RPC, and a later one
+// refused. The batch is then neither successful nor confirmed.
+func TestGRPCJoinReportsARefusedAndUnansweredCallAsBoth(t *testing.T) {
+	b := &bess{}
+
+	done := make(chan rpcOutcome, 1)
+	done <- rpcRefused | rpcUncertain
+
+	completed, succeeded, confirmed := b.GRPCJoin(1, time.Second, done)
+	if !completed || succeeded || confirmed {
+		t.Errorf("GRPCJoin() = (%t, %t, %t) for a call both refused and unanswered, "+
+			"want (true, false, false)", completed, succeeded, confirmed)
+	}
+}
