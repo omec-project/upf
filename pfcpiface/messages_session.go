@@ -1190,14 +1190,17 @@ func (pConn *PFCPConn) keepUnconfirmedRules(localSEID uint64, rules PacketForwar
 var errQueryNotSupported = errors.New("query URR not supported by this UPF")
 
 // refusalCause is the cause a refused session message is answered with: "Rule
-// creation/modification Failure" for a URR this UPF cannot store and apply as provisioned
-// (clauses 6.3.2.3 and 6.3.3.3), "Service not supported" for a query for usage reports
-// (clause 8.2.1), "Request rejected" otherwise.
+// creation/modification Failure" for a URR this UPF cannot store and apply as provisioned,
+// or a PDR its datapath cannot program (clauses 6.3.2.3 and 6.3.3.3), "Service not
+// supported" for a query for usage reports (clause 8.2.1), "Request rejected" otherwise.
 func refusalCause(err error) uint8 {
-	var urr *urrNotActedOn
+	var (
+		urr            *urrNotActedOn
+		unprogrammable *pdrNotProgrammable
+	)
 
 	switch {
-	case errors.As(err, &urr):
+	case errors.As(err, &urr), errors.As(err, &unprogrammable):
 		return ie.CauseRuleCreationModificationFailure
 	case errors.Is(err, errQueryNotSupported):
 		return ie.CauseServiceNotSupported
@@ -1213,6 +1216,11 @@ func failedRuleID(err error) *ie.IE {
 	var urr *urrNotActedOn
 	if errors.As(err, &urr) {
 		return ie.NewFailedRuleID(ie.RuleIDTypeURR, urr.urrID)
+	}
+
+	var unprogrammable *pdrNotProgrammable
+	if errors.As(err, &unprogrammable) {
+		return ie.NewFailedRuleID(ie.RuleIDTypePDR, uint32(unprogrammable.pdrID))
 	}
 
 	return nil

@@ -203,6 +203,23 @@ type portRangeTernaryCartesianProduct struct {
 
 // CreatePortRangeCartesianProduct converts two port ranges into a list of ternary
 // rules covering the same range.
+// errPDRNotProgrammable is a PDR the datapath cannot program as provisioned.
+var errPDRNotProgrammable = errors.New("PDR cannot be programmed into the datapath")
+
+// pdrNotProgrammable is a PDR whose match the datapath cannot express. The message is
+// refused with "Rule creation/modification Failure" and the PDR as the Failed Rule ID
+// (clauses 6.3.2.3, 6.3.3.3 and 8.2.1), as a URR this UPF does not act on is.
+type pdrNotProgrammable struct {
+	pdrID uint16
+	err   error
+}
+
+func (e *pdrNotProgrammable) Error() string {
+	return fmt.Sprintf("PDR %d: %v: %v", e.pdrID, errPDRNotProgrammable, e.err)
+}
+
+func (e *pdrNotProgrammable) Unwrap() error { return errPDRNotProgrammable }
+
 func CreatePortRangeCartesianProduct(src, dst portRange) ([]portRangeTernaryCartesianProduct, error) {
 	// A single range rule can result in multiple ternary ones. To cover the same range of packets,
 	// we need to create the Cartesian product of src and dst rules. For now, we only allow one true
@@ -781,6 +798,14 @@ func (p *pdr) parseCorePDRFields(
 	err = p.parsePDI(pdi, appPFDs, ippool)
 	if err != nil && !errors.Is(err, errBadFilterDesc) {
 		return 0, 0, 0, 0, err
+	}
+
+	// The datapath matches ports as ternary rules, and expands a port range into several
+	// of them only on one side. Refused here, a PDR it cannot expand never reaches the
+	// datapath: refused there, its add fails and so does every delete that names it --
+	// which keeps the message's rollback from being confirmed, and with it the UE address.
+	if _, err = CreatePortRangeCartesianProduct(p.appFilter.srcPortRange, p.appFilter.dstPortRange); err != nil {
+		return 0, 0, 0, 0, &pdrNotProgrammable{pdrID: pdrID, err: err}
 	}
 
 	farID, err := ie1.FARID()

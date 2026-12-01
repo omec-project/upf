@@ -483,3 +483,72 @@ func TestARollbackAfterAnUnfinishedWriteKeepsTheAddressItReserved(t *testing.T) 
 		t.Fatal("the session gave back an address a PDR add still in flight may come to match")
 	}
 }
+
+// A PDR the datapath cannot program -- an Application ID whose flow description has a port
+// range on both sides -- is refused while it is parsed, before anything reaches the
+// datapath. Refused by the datapath instead, the rollback's delete of it fails too, so the
+// rollback is never confirmed, and the session's every later deletion names it and fails.
+func TestAPDRTheDatapathCannotProgramIsRefusedBeforeItIsWritten(t *testing.T) {
+	pConn, pools, dp, localSEID := perDNNConn(t)
+	pConn.appPFDs = map[string]appPFD{
+		"both-ranges": {
+			appID:     "both-ranges",
+			flowDescs: []string{"permit in udp from 10.0.0.0/8 100-200 to assigned 300-400"},
+		},
+	}
+
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
+		0, 0, localSEID, 2, 0,
+		ie.NewCreatePDR(
+			ie.NewPDRID(secondPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceCore),
+				ie.NewNetworkInstance(dnnInternet),
+				chooseUEAddress(),
+				ie.NewApplicationID("both-ranges"),
+			),
+			ie.NewFARID(downlinkFARID),
+		)))
+	if !errors.Is(err, errPDRNotProgrammable) {
+		t.Fatalf("the modification was answered with %v, expected a refusal of the PDR", err)
+	}
+
+	smres, ok := rsp.(*message.SessionModificationResponse)
+	if !ok {
+		t.Fatalf("expected a Session Modification Response, got %T", rsp)
+	}
+
+	cause, err := smres.Cause.Cause()
+	if err != nil || cause != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("the refusal carries cause %d (%v), expected Rule creation/modification Failure", cause, err)
+	}
+
+	if smres.FailedRuleID == nil {
+		t.Fatal("the refusal names no Failed Rule ID")
+	}
+
+	typ, err := smres.FailedRuleID.RuleIDType()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := smres.FailedRuleID.FailedRuleID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if typ != ie.RuleIDTypePDR || id != secondPDRID {
+		t.Fatalf("the Failed Rule ID is rule %d of type %d, expected PDR %d", id, typ, secondPDRID)
+	}
+
+	if len(dp.calls) != 0 {
+		t.Fatalf("the refused PDR reached the datapath: %+v", dp.calls)
+	}
+
+	if pools.Holds(localSEID) {
+		t.Fatal("the refused modification left the session holding the address it reserved")
+	}
+
+	deleteSession(t, pConn, localSEID)
+}
