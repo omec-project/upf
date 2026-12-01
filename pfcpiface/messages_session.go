@@ -161,7 +161,7 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 	for _, cPDR := range sereq.CreatePDR {
 		var p pdr
 		if err = p.parsePDR(cPDR, session.localSEID, pConn.appPFDs, upf.ippool); err != nil {
-			return errProcessReply(err, ie.CauseRequestRejected)
+			return errProcessReply(err, refusalCause(err))
 		}
 
 		if p.UPAllocateFteid {
@@ -195,7 +195,7 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 	for _, cFAR := range sereq.CreateFAR {
 		var f far
 		if err = f.parseFAR(cFAR, session.localSEID, upf, create); err != nil {
-			return errProcessReply(err, ie.CauseRequestRejected)
+			return errProcessReply(err, refusalCause(err))
 		}
 
 		f.fseidIP = fseidIP
@@ -206,7 +206,7 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 	for _, cQER := range sereq.CreateQER {
 		var q qer
 		if err = q.parseQER(cQER, session.localSEID); err != nil {
-			return errProcessReply(err, ie.CauseRequestRejected)
+			return errProcessReply(err, refusalCause(err))
 		}
 
 		q.fseidIP = fseidIP
@@ -243,7 +243,7 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 		qers: addQERs,
 	}
 
-	cause := upf.SendMsgToUPF(upfMsgTypeAdd, session.PacketForwardingRules, updated)
+	cause, addFinished := upf.SendMsgToUPFWithCompletion(upfMsgTypeAdd, session.PacketForwardingRules, updated)
 	if cause == ie.CauseRequestRejected {
 		// The batch reported a failure, which means it completed and some of its rules
 		// may be programmed. Take them out before forgetting the session: nothing else
@@ -253,13 +253,14 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 		// report it to.
 		delCause, finished := upf.SendMsgToUPFWithCompletion(
 			upfMsgTypeDel, session.PacketForwardingRules, PacketForwardingRules{})
-		if !finished {
-			// A removal that ran out of time may have left any of the rules the refused
+		if !addFinished || !finished {
+			// A removal that did not finish may have left any of the rules the refused
 			// batch programmed, and once the session is forgotten nothing names them: the
-			// control plane has no F-SEID to delete. So the session is stored after all,
-			// holding its rules and -- where this UPF allocates it -- its UE address, and
-			// the association teardown removes it like any other. The establishment is
-			// still refused.
+			// control plane has no F-SEID to delete. Nor does a finished one help when the
+			// batch itself did not finish: a rule whose RPC failed can still land after
+			// the removal has. So the session is stored after all, holding its rules and
+			// -- where this UPF allocates it -- its UE address, and the association
+			// teardown removes it like any other. The establishment is still refused.
 			logger.PfcpLog.Warnln("the rollback of a rejected session did not finish; " +
 				"keeping the session until the association is torn down")
 
@@ -385,12 +386,39 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 
 	// Set just before the modification is written to the datapath, and consulted by
 	// every refusal after it. Nil until then, because a message refused while it is
-	// still being parsed has changed nothing to put back.
-	var rollBack func()
+	// still being parsed has changed nothing to put back. It returns the rules it
+	// removed, and whether the datapath is known to hold none of them: the message's own
+	// write finished, and both of the rollback's were confirmed -- finished, and neither
+	// refused.
+	var rollBack func() (PacketForwardingRules, bool)
+
+	// Whether the session held a UE address before this message, set once it is found.
+	// Parsing a CHOOSE PDR reserves one for a session that has none, and a refused
+	// message has to leave the session as if it had not been received (TS 29.244 clause
+	// 6.3.3.3). Kept, the address is one the control plane was never told of -- and, with
+	// a pool per DNN, one from the pool of a Network Instance the retry may not name,
+	// which Allocate then refuses.
+	heldAddress := true
 
 	sendError := func(err error) (message.Message, error) {
+		// Before the datapath was written there is nothing to undo. After it, the
+		// address goes back only if the rollback is confirmed: a rule it did not remove
+		// may still match the address, and handing that to another UE is the worse
+		// failure, so the session keeps it until it is deleted -- and keeps the rules
+		// too, since the session's own rules do not name them and its deletion would
+		// otherwise release the address while they survive.
+		rolledBack := true
 		if rollBack != nil {
-			rollBack()
+			var removed PacketForwardingRules
+
+			removed, rolledBack = rollBack()
+			if !rolledBack {
+				pConn.keepUnconfirmedRules(smreq.SEID(), removed)
+			}
+		}
+
+		if !heldAddress && rolledBack {
+			upf.ippool.Release(smreq.SEID())
 		}
 
 		logger.PfcpLog.Errorln(err)
@@ -448,6 +476,7 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	}
 
 	remoteSEID = session.remoteSEID
+	heldAddress = upf.ippool.Holds(localSEID)
 
 	// Checked before the first side effect: parsing a CHOOSE PDR allocates an address.
 	if pConn.IsShutdown() {
@@ -642,7 +671,13 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// The cost is a window rather than a wrong state: an updated rule that points at a
 	// rule this message created is left pointing at nothing until the restore lands one
 	// batch later, and a packet reaching it is dropped for that moment.
-	rollBack = func() {
+	//
+	// writeFinished is whether the message's own write finished. One that did not may
+	// still have a PDR add in flight, which can land after both rollback batches have
+	// finished -- and install a rule matching an address this message reserved.
+	var writeFinished bool
+
+	rollBack = func() (PacketForwardingRules, bool) {
 		// What the rollback removes: the rules this message created, and the rules it
 		// updated onto a datapath entry other than the one the session's own version
 		// occupies -- or that have no version of their own before the message at all.
@@ -698,19 +733,30 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		// translated or marshalled, which was never programmed either -- the reasoning
 		// the establishment rollback records. A module that learns to refuse a delete of
 		// a rule it holds changes that, and this line with it.
-		if upf.SendMsgToUPF(upfMsgTypeDel, remove, PacketForwardingRules{}) == ie.CauseRequestRejected {
+		//
+		// Whether the removal finished is what sendError needs to give back an address
+		// this message reserved, and a refusal counts against it too: a rule nothing
+		// produces a refusal for today is still not one this code has seen removed.
+		delCause, delFinished := upf.SendMsgToUPFWithCompletion(upfMsgTypeDel, remove, PacketForwardingRules{})
+		if delCause == ie.CauseRequestRejected {
 			logger.PfcpLog.Warnln("could not translate a rule a refused modification created "+
 				"in order to remove it; it was not programmed either, F-SEID:", localSEID)
 		}
 
-		if upf.SendMsgToUPF(upfMsgTypeMod, before, before) == ie.CauseRequestRejected {
+		modCause, modFinished := upf.SendMsgToUPFWithCompletion(upfMsgTypeMod, before, before)
+		if modCause == ie.CauseRequestRejected {
 			logger.PfcpLog.Warnln("datapath refused to restore the rules of a refused "+
 				"modification; it may be missing rules this session describes, or holding "+
 				"the refused modification's version of them, F-SEID:", localSEID)
 		}
+
+		return remove, writeFinished && delFinished && modFinished &&
+			delCause != ie.CauseRequestRejected && modCause != ie.CauseRequestRejected
 	}
 
-	cause := upf.SendMsgToUPF(upfMsgTypeMod, session.PacketForwardingRules, updated)
+	cause, finished := upf.SendMsgToUPFWithCompletion(upfMsgTypeMod, session.PacketForwardingRules, updated)
+	writeFinished = finished
+
 	if cause == ie.CauseRequestRejected {
 		return sendError(ErrWriteToDatapath)
 	}
@@ -929,7 +975,7 @@ func (pConn *PFCPConn) handleSessionDeletionRequest(msg message.Message) (messag
 	// the late removal could then undo. That is why this is decided here and not in
 	// SendMsgToUPF.
 	cause, finished := upf.SendMsgToUPFWithCompletion(
-		upfMsgTypeDel, session.PacketForwardingRules, PacketForwardingRules{})
+		upfMsgTypeDel, session.rulesToRemove(), PacketForwardingRules{})
 	if cause == ie.CauseRequestRejected || !finished {
 		return sendError(ErrWriteToDatapath)
 	}
@@ -1094,17 +1140,23 @@ func (pConn *PFCPConn) handleSessionReportResponse(msg message.Message) error {
 
 		logger.PfcpLog.Warnln("context not found, deleting session locally")
 
-		// The address goes back to the pool before the session is forgotten, because
-		// nothing can return it afterwards. This site already forgets the session before
-		// deleting its rules, so unlike the deletion path the release precedes the
-		// delete; the free queue is FIFO, so the address is not handed out again while
-		// the delete runs unless every other free address is already taken.
-		upf.ippool.Release(seid)
-
 		pConn.RemoveSession(sessItem)
 
-		cause := upf.SendMsgToUPF(
-			upfMsgTypeDel, sessItem.PacketForwardingRules, PacketForwardingRules{})
+		// The address goes back to the pool here or never, because nothing can return
+		// it once the session is forgotten -- but only once the removal of its rules has
+		// finished, as at teardown: a rule a removal that did not finish left behind may
+		// still match it, and another UE given it would have its traffic matched too. A
+		// refused removal is released, as at teardown, because what refuses one is a rule
+		// that was never programmed.
+		cause, finished := upf.SendMsgToUPFWithCompletion(
+			upfMsgTypeDel, sessItem.rulesToRemove(), PacketForwardingRules{})
+		if finished {
+			upf.ippool.Release(seid)
+		} else {
+			logger.PfcpLog.Warnln("the removal of a session deleted locally did not finish; "+
+				"holding its UE address until the process restarts, F-SEID:", seid)
+		}
+
 		if cause == ie.CauseRequestRejected {
 			return errProcess(
 				ErrOperationFailedWithParam("delete session from datapath", "seid", seid))
@@ -1116,19 +1168,39 @@ func (pConn *PFCPConn) handleSessionReportResponse(msg message.Message) error {
 	return nil
 }
 
+// keepUnconfirmedRules records on the stored session the rules a refused modification's
+// rollback could not confirm it removed, so that the session's removal names them. The
+// store holds the session as it was before the modification, which is the version a
+// refusal leaves in place. sessionsMu is held by the caller.
+func (pConn *PFCPConn) keepUnconfirmedRules(localSEID uint64, rules PacketForwardingRules) {
+	session, ok := pConn.store.GetSession(localSEID)
+	if !ok {
+		return
+	}
+
+	session.keepUnconfirmed(rules)
+
+	if err := pConn.store.PutSession(session); err != nil {
+		logger.PfcpLog.Errorf("failed to put PFCP session to store: %v", err)
+	}
+}
+
 // errQueryNotSupported is a query for usage reports in the Session Modification Response,
 // which this UPF does not send.
 var errQueryNotSupported = errors.New("query URR not supported by this UPF")
 
 // refusalCause is the cause a refused session message is answered with: "Rule
-// creation/modification Failure" for a URR this UPF cannot store and apply as provisioned
-// (clauses 6.3.2.3 and 6.3.3.3), "Service not supported" for a query for usage reports
-// (clause 8.2.1), "Request rejected" otherwise.
+// creation/modification Failure" for a URR this UPF cannot store and apply as provisioned,
+// or a PDR its datapath cannot program (clauses 6.3.2.3 and 6.3.3.3), "Service not
+// supported" for a query for usage reports (clause 8.2.1), "Request rejected" otherwise.
 func refusalCause(err error) uint8 {
-	var urr *urrNotActedOn
+	var (
+		urr            *urrNotActedOn
+		unprogrammable *pdrNotProgrammable
+	)
 
 	switch {
-	case errors.As(err, &urr):
+	case errors.As(err, &urr), errors.As(err, &unprogrammable):
 		return ie.CauseRuleCreationModificationFailure
 	case errors.Is(err, errQueryNotSupported):
 		return ie.CauseServiceNotSupported
@@ -1144,6 +1216,11 @@ func failedRuleID(err error) *ie.IE {
 	var urr *urrNotActedOn
 	if errors.As(err, &urr) {
 		return ie.NewFailedRuleID(ie.RuleIDTypeURR, urr.urrID)
+	}
+
+	var unprogrammable *pdrNotProgrammable
+	if errors.As(err, &unprogrammable) {
+		return ie.NewFailedRuleID(ie.RuleIDTypePDR, uint32(unprogrammable.pdrID))
 	}
 
 	return nil

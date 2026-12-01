@@ -60,6 +60,7 @@ func TestUPFBasedUeIPAllocation(t *testing.T) {
 				ie.NewSourceInterface(ie.SrcInterfaceCore),
 				// indicate UP to allocate UE IP Address
 				ie.NewUEIPAddress(0x10, "", "", 0, 0),
+				ie.NewNetworkInstance(UEDnn),
 				ie.NewSDFFilter(testcase.input.sdfFilter, "", "", "", 1),
 			),
 			ie.NewFARID(2),
@@ -599,35 +600,30 @@ func testUEAttachDetach(t *testing.T, testcase *testCase) {
 // refusal that releases leaves room for two more sessions; one that leaks leaves room
 // for one.
 //
-// The refusal is arranged with an SDF filter carrying a port range 101 wide.
-// CreatePortRangeCartesianProduct declines it, because asComplexTernaryMatches(Exact)
-// covers a range with one ternary rule per port and refuses anything wider than 100 --
-// so addPDR reports a failure before it makes an RPC, the batch completes having
-// refused, and SendMsgToUPF answers rejected. That is what makes it the refusal to test
-// with: it is decided client-side, so it needs no datapath fault.
-//
-// Both ports carry a range because parseSDFFilter's SDF workaround keeps only one of
-// them, and the filter does not get to choose which. The workaround tests one fixed side
-// per source interface -- the destination for core, the source for access, which that
-// case has already swapped -- and when the tested side holds a range it copies that
-// range onto the other side and becomes a wildcard itself, discarding whatever range the
-// other side held. So the pair never reaches the datapath as a pair, and a wide range on
-// each side leaves the survivor wide either way.
+// The refusal is the datapath's own: the fake declines the uplink PDR's add the way a
+// module whose table is full does, over a healthy RPC. The rule has to be one the agent
+// can translate -- one it cannot is refused while the request is parsed, which may be
+// before the downlink PDR has allocated anything -- so the address is allocated and the
+// downlink PDR programmed before the batch is refused, which the test checks first.
 func TestUeIPIsReleasedWhenTheDatapathRefusesTheSession(t *testing.T) {
 	setup(t, ConfigUPFBasedIPAllocationTinyPool)
 	defer teardown(t)
 
-	const aPortRangeTooWideToProgram = "permit out udp from any 100-200 to assigned 300-400"
+	const (
+		refusedPDRID    = 1
+		allocatingPDRID = 2
+	)
 
-	// The uplink PDR carries the filter the datapath will refuse; the downlink one
-	// carries the CHOOSE flag that makes the UPF allocate an address.
+	// The datapath refuses the uplink PDR; the downlink one carries the CHOOSE flag that
+	// makes the UPF allocate an address.
 	allocatingDownlinkPDR := func() *ie.IE {
 		return ie.NewCreatePDR(
-			ie.NewPDRID(2),
+			ie.NewPDRID(allocatingPDRID),
 			ie.NewPrecedence(0),
 			ie.NewPDI(
 				ie.NewSourceInterface(ie.SrcInterfaceCore),
 				ie.NewUEIPAddress(0x10, "", "", 0, 0),
+				ie.NewNetworkInstance(UEDnn),
 				ie.NewSDFFilter(sdfFilterUDP80, "", "", "", 1),
 			),
 			ie.NewFARID(2),
@@ -646,19 +642,17 @@ func TestUeIPIsReleasedWhenTheDatapathRefusesTheSession(t *testing.T) {
 			WithDownlinkIP(nodeBAddress).BuildFAR(),
 	}
 
-	uplinkPDR := func(filter string) *ie.IE {
-		return session.NewPDRBuilder().MarkAsUplink().
-			WithMethod(session.Create).WithID(1).WithTEID(15).
-			WithN3Address(upfN3Address).
-			WithSDFFilter(filter).
-			WithFARID(1).
-			AddQERID(1).BuildPDR()
-	}
+	uplinkPDR := session.NewPDRBuilder().MarkAsUplink().
+		WithMethod(session.Create).WithID(refusedPDRID).WithTEID(15).
+		WithN3Address(upfN3Address).
+		WithSDFFilter(sdfFilterUDP80).
+		WithFARID(1).
+		AddQERID(1).BuildPDR()
 
-	establish := func(t *testing.T, filter string) (uint8, uint64) {
+	establish := func(t *testing.T) (uint8, uint64) {
 		t.Helper()
 
-		pdrs := []*ie.IE{uplinkPDR(filter), allocatingDownlinkPDR()}
+		pdrs := []*ie.IE{uplinkPDR, allocatingDownlinkPDR()}
 		if err := pfcpClient.SendSessionEstablishmentRequest(pdrs, fars, nil, nil); err != nil {
 			t.Fatalf("establishment request failed to send: %v", err)
 		}
@@ -694,9 +688,27 @@ func TestUeIPIsReleasedWhenTheDatapathRefusesTheSession(t *testing.T) {
 	}
 
 	// The refused session takes one of the two addresses and must give it back.
-	if cause, _ := establish(t, aPortRangeTooWideToProgram); cause != ie.CauseRequestRejected {
+	bessFake.RefuseNextPdrAdd(refusedPDRID)
+
+	if cause, _ := establish(t); cause != ie.CauseRequestRejected {
 		t.Fatalf("a session whose rule the datapath refused was answered with cause %d, want CauseRequestRejected (%d)",
 			cause, ie.CauseRequestRejected)
+	}
+
+	// The refusal has to have come after the allocation, or there was nothing to
+	// release: the allocating PDR reached the datapath, which it does only with the
+	// address the UPF chose for it.
+	allocated := false
+
+	for _, p := range bessFake.PdrAddHistory() {
+		if p.PdrID == allocatingPDRID && p.IsDownlink() {
+			allocated = true
+		}
+	}
+
+	if !allocated {
+		t.Fatal("the allocating PDR never reached the datapath, so the refused session " +
+			"was refused before it allocated an address and this test proves nothing")
 	}
 
 	// It must also leave nothing of itself behind. The refused session is the only
@@ -709,7 +721,7 @@ func TestUeIPIsReleasedWhenTheDatapathRefusesTheSession(t *testing.T) {
 	seids := make([]uint64, 0, 2)
 
 	for i := 1; i <= 2; i++ {
-		cause, seid := establish(t, sdfFilterUDP80)
+		cause, seid := establish(t)
 		if cause != ie.CauseRequestAccepted {
 			t.Fatalf("session %d of 2 after a refused one was answered with cause %d, want CauseRequestAccepted (%d); "+
 				"the refused session did not release its address",
@@ -737,18 +749,18 @@ func TestUeIPIsReleasedWhenTheDatapathRefusesTheSession(t *testing.T) {
 // and so can a Remove naming a rule the session does not hold. The control plane is then
 // told the session is unchanged, so the datapath has to be put back to what it held.
 //
-// The refusal is the one TestUeIPIsReleasedWhenTheDatapathRefusesTheSession already
-// relies on: a port range wider than the exact-match strategy can cover is declined while
-// the rule is translated, so it needs no datapath fault. It is carried by an Update PDR,
-// while the Create PDR beside it in the same batch is the rule this test reads back --
-// the batch programs the created rule and is then rejected by the updated one.
+// The refusal is the datapath's own, as in TestUeIPIsReleasedWhenTheDatapathRefusesTheSession:
+// the fake declines the Update PDR's add, while the Create PDR beside it in the same batch
+// is the rule this test reads back -- the batch programs the created rule and is then
+// rejected by the updated one. The refusal is for one add only, so the rollback's restore
+// of the updated rule is taken.
 func TestARefusedModificationRemovesTheRuleItCreated(t *testing.T) {
 	setup(t, ConfigDefault)
 	defer teardown(t)
 
 	const (
-		aPortRangeTooWideToProgram = "permit out udp from any 100-200 to assigned 300-400"
-		createdPDRID               = 3
+		createdPDRID = 3
+		refusedPDRID = 1
 	)
 
 	uplinkPDR := func(method session.IEMethod, id uint16, teid uint32, filter string) *ie.IE {
@@ -797,12 +809,28 @@ func TestARefusedModificationRemovesTheRuleItCreated(t *testing.T) {
 	// A Create the datapath accepts, beside an Update it refuses. Both are carried in
 	// the Update PDR argument because that is all the simulator offers; each IE names
 	// its own type on the wire, so the UPF reads them as what they are.
+	bessFake.RefuseNextPdrAdd(refusedPDRID)
+
 	err = pfcpClient.ModifySession(sess, []*ie.IE{
 		uplinkPDR(session.Create, createdPDRID, 17, sdfFilterUDP80),
-		uplinkPDR(session.Update, 1, 15, aPortRangeTooWideToProgram),
+		uplinkPDR(session.Update, refusedPDRID, 15, sdfFilterUDP80),
 	}, nil, nil, nil)
 	if err == nil {
 		t.Fatal("the modification was accepted, so this test proves nothing")
+	}
+
+	// The created rule has to have been programmed, or there was nothing to roll back.
+	programmed := false
+
+	for _, p := range bessFake.PdrAddHistory() {
+		if p.PdrID == createdPDRID {
+			programmed = true
+		}
+	}
+
+	if !programmed {
+		t.Fatalf("PDR %d never reached the datapath, so the modification was refused before "+
+			"it was written and this test proves nothing", createdPDRID)
 	}
 
 	if _, created := bessFake.GetPdrTableEntries()[createdPDRID]; created {

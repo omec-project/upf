@@ -316,7 +316,7 @@ func (pConn *PFCPConn) executeShutdown() {
 		// is released only once a removal of its rules has finished; the sessions whose
 		// removal did not are retried together below.
 		if _, finished := pConn.upf.SendMsgToUPFWithCompletion(
-			upfMsgTypeDel, sess.PacketForwardingRules, PacketForwardingRules{},
+			upfMsgTypeDel, sess.rulesToRemove(), PacketForwardingRules{},
 		); !finished {
 			unfinished = append(unfinished, sess)
 			continue
@@ -372,7 +372,7 @@ func (pConn *PFCPConn) retryUnfinishedRemovals(sessions []PFCPSession) {
 			defer wg.Done()
 
 			_, finished[i] = pConn.upf.SendMsgToUPFWithCompletion(
-				upfMsgTypeDel, s.PacketForwardingRules, PacketForwardingRules{})
+				upfMsgTypeDel, s.rulesToRemove(), PacketForwardingRules{})
 		}()
 	}
 

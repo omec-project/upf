@@ -9,6 +9,7 @@ allocatable
 AMI
 API
 APIs
+APN
 AVX
 bb
 bess
@@ -34,6 +35,7 @@ dev
 devbind
 devlink
 dmac
+DNN
 Dockerfile
 DockerHub
 downlink
@@ -108,6 +110,7 @@ OpenSSF
 pci
 PCI
 PCIe
+PDI
 PDR
 PDRs
 pfcpiface
@@ -134,6 +137,7 @@ SemVer
 setenv
 SIMD
 SMF
+SNPN
 SPGW
 smac
 SR-IOV
@@ -187,6 +191,7 @@ ubench
 # Words inside code blocks
 BESS's
 cidr
+CIDRs
 CMDLINE
 DPDK's
 elif

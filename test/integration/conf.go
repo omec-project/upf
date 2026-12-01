@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Intel Corporation
 // Copyright 2022 Open Networking Foundation
+// SPDX-License-Identifier: Apache-2.0
 
 package integration
 
@@ -23,6 +24,8 @@ const (
 
 const (
 	UEPoolUPF = "10.250.0.0/16"
+	// UEDnn is the Network Instance the allocating PDRs name, which selects the pool.
+	UEDnn = "internet"
 	// /30 is four addresses; NewIPPool drops the network and broadcast ones, so
 	// this yields exactly .1 and .2.
 	UEPoolUPFTiny = "10.251.0.0/30"
@@ -59,7 +62,7 @@ func BESSConfigUPFBasedIPAllocation() pfcpiface.Conf {
 	config := BESSConfigDefault()
 	config.CPIface = pfcpiface.CPIfaceInfo{
 		EnableUeIPAlloc: true,
-		UEIPPool:        UEPoolUPF,
+		UEIPPools:       []pfcpiface.UEIPPoolInfo{{Dnn: UEDnn, Pool: UEPoolUPF}},
 	}
 
 	return config
@@ -69,7 +72,7 @@ func BESSConfigUPFBasedIPAllocationTinyPool() pfcpiface.Conf {
 	config := BESSConfigDefault()
 	config.CPIface = pfcpiface.CPIfaceInfo{
 		EnableUeIPAlloc: true,
-		UEIPPool:        UEPoolUPFTiny,
+		UEIPPools:       []pfcpiface.UEIPPoolInfo{{Dnn: UEDnn, Pool: UEPoolUPFTiny}},
 	}
 
 	return config

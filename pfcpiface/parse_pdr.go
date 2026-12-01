@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2020 Intel Corporation
+// Copyright (C) 2020-Present Intel Corporation
 // Copyright 2022 Open Networking Foundation
 
 package pfcpiface
@@ -203,6 +203,23 @@ type portRangeTernaryCartesianProduct struct {
 
 // CreatePortRangeCartesianProduct converts two port ranges into a list of ternary
 // rules covering the same range.
+// errPDRNotProgrammable is a PDR the datapath cannot program as provisioned.
+var errPDRNotProgrammable = errors.New("PDR cannot be programmed into the datapath")
+
+// pdrNotProgrammable is a PDR whose match the datapath cannot express. The message is
+// refused with "Rule creation/modification Failure" and the PDR as the Failed Rule ID
+// (clauses 6.3.2.3, 6.3.3.3 and 8.2.1), as a URR this UPF does not act on is.
+type pdrNotProgrammable struct {
+	pdrID uint16
+	err   error
+}
+
+func (e *pdrNotProgrammable) Error() string {
+	return fmt.Sprintf("PDR %d: %v: %v", e.pdrID, errPDRNotProgrammable, e.err)
+}
+
+func (e *pdrNotProgrammable) Unwrap() error { return errPDRNotProgrammable }
+
 func CreatePortRangeCartesianProduct(src, dst portRange) ([]portRangeTernaryCartesianProduct, error) {
 	// A single range rule can result in multiple ternary ones. To cover the same range of packets,
 	// we need to create the Cartesian product of src and dst rules. For now, we only allow one true
@@ -394,7 +411,30 @@ func (p pdr) IsDownlink() bool {
 	return p.srcIface == core
 }
 
-func (p *pdr) parseUEAddressIE(ueAddrIE *ie.IE, ippool *IPPool) error {
+// networkInstanceOf returns the Network Instance (the DNN) of a PDI, or "" when it has
+// none or it cannot be decoded.
+func networkInstanceOf(pdiIEs []*ie.IE) string {
+	for _, pdiIE := range pdiIEs {
+		if pdiIE.Type != ie.NetworkInstance {
+			continue
+		}
+
+		ni, err := pdiIE.NetworkInstanceHeuristic()
+		if err != nil {
+			logger.PfcpLog.Warnf("cannot decode the Network Instance of the PDI: %v", err)
+			return ""
+		}
+
+		return ni
+	}
+
+	return ""
+}
+
+// parseUEAddressIE reads the UE IP Address IE of a PDI. When it asks the UP function to
+// choose the address, the address comes from the pool of the PDI's Network Instance
+// (TS 29.244 clause 5.21.3.1).
+func (p *pdr) parseUEAddressIE(ueAddrIE *ie.IE, ippools *IPPools, networkInstance string) error {
 	var ueIP4 net.IP
 
 	ueIPaddr, err := ueAddrIE.UEIPAddress()
@@ -406,13 +446,16 @@ func (p *pdr) parseUEAddressIE(ueAddrIE *ie.IE, ippool *IPPool) error {
 		/* alloc IPV6 if CHV6 is enabled : TBD */
 		logger.PfcpLog.Infof("UPF should alloc UE IP for SEID %v. CHV4 flag set", p.fseID)
 
-		ueIP4, err = ippool.LookupOrAllocIP(p.fseID)
+		ueIP4, err = ippools.Allocate(networkInstance, p.fseID)
 		if err != nil {
-			logger.PfcpLog.Errorln("failed to allocate UE IP")
+			logger.PfcpLog.Errorf("failed to allocate UE IP for SEID %v, network instance %q: %v",
+				p.fseID, networkInstance, err)
+
 			return err
 		}
 
-		logger.PfcpLog.Debugln("found or allocated new IP", ueIP4, "from pool", ippool)
+		logger.PfcpLog.Debugf("found or allocated UE IP %v for SEID %v, network instance %q",
+			ueIP4, p.fseID, networkInstance)
 
 		p.allocIPFlag = true
 	} else {
@@ -590,7 +633,7 @@ func (p *pdr) parseSDFFilter(ie *ie.IE) error {
 	return nil
 }
 
-func (p *pdr) parsePDI(pdiIEs []*ie.IE, appPFDs map[string]appPFD, ippool *IPPool) error {
+func (p *pdr) parsePDI(pdiIEs []*ie.IE, appPFDs map[string]appPFD, ippool *IPPools) error {
 	if err := p.processBasicPDI(pdiIEs, ippool); err != nil {
 		return err
 	}
@@ -623,11 +666,14 @@ func (p *pdr) parsePDI(pdiIEs []*ie.IE, appPFDs map[string]appPFD, ippool *IPPoo
 	return nil
 }
 
-func (p *pdr) processBasicPDI(pdiIEs []*ie.IE, ippool *IPPool) error {
+func (p *pdr) processBasicPDI(pdiIEs []*ie.IE, ippools *IPPools) error {
+	// The pool is chosen by the Network Instance IE, wherever it sits in the PDI.
+	networkInstance := networkInstanceOf(pdiIEs)
+
 	for _, pdiIE := range pdiIEs {
 		switch pdiIE.Type {
 		case ie.UEIPAddress:
-			if err := p.parseUEAddressIE(pdiIE, ippool); err != nil {
+			if err := p.parseUEAddressIE(pdiIE, ippools, networkInstance); err != nil {
 				logger.PfcpLog.Errorf("failed to parse UE Address IE: %v", err)
 				return err
 			}
@@ -646,7 +692,7 @@ func (p *pdr) processBasicPDI(pdiIEs []*ie.IE, ippool *IPPool) error {
 	return nil
 }
 
-func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippool *IPPool) error {
+func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippool *IPPools) error {
 	/* reset outerHeaderRemoval to begin with */
 	outerHeaderRemoval := uint8(0)
 	p.qerIDList = make([]uint32, 0)
@@ -723,7 +769,7 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 func (p *pdr) parseCorePDRFields(
 	ie1 *ie.IE,
 	appPFDs map[string]appPFD,
-	ippool *IPPool,
+	ippool *IPPools,
 ) (uint16, uint32, uint32, uint8, error) {
 	var outerHeaderRemoval uint8
 	pdrID, err := ie1.PDRID()
@@ -752,6 +798,14 @@ func (p *pdr) parseCorePDRFields(
 	err = p.parsePDI(pdi, appPFDs, ippool)
 	if err != nil && !errors.Is(err, errBadFilterDesc) {
 		return 0, 0, 0, 0, err
+	}
+
+	// The datapath matches ports as ternary rules, and expands a port range into several
+	// of them only on one side. Refused here, a PDR it cannot expand never reaches the
+	// datapath: refused there, its add fails and so does every delete that names it --
+	// which keeps the message's rollback from being confirmed, and with it the UE address.
+	if _, err = CreatePortRangeCartesianProduct(p.appFilter.srcPortRange, p.appFilter.dstPortRange); err != nil {
+		return 0, 0, 0, 0, &pdrNotProgrammable{pdrID: pdrID, err: err}
 	}
 
 	farID, err := ie1.FARID()

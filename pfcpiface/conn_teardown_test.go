@@ -82,7 +82,7 @@ func teardownConn(t *testing.T, pool *IPPool, sessions ...PFCPSession) *PFCPConn
 	return &PFCPConn{
 		Conn:           c,
 		store:          store,
-		upf:            &upf{datapath: &fakeDP{}, ippool: pool},
+		upf:            &upf{datapath: &fakeDP{}, ippool: singlePool(pool)},
 		shutdown:       make(chan struct{}),
 		InstrumentPFCP: noopMetrics{},
 	}

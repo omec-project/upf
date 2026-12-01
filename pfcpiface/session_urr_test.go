@@ -453,13 +453,18 @@ type refuseNthWriteDP struct {
 	n, writes int
 }
 
-func (d *refuseNthWriteDP) SendMsgToUPF(_ upfMsgType, _, _ PacketForwardingRules) uint8 {
+func (d *refuseNthWriteDP) SendMsgToUPF(method upfMsgType, all, updated PacketForwardingRules) uint8 {
+	cause, _ := d.SendMsgToUPFWithCompletion(method, all, updated)
+	return cause
+}
+
+func (d *refuseNthWriteDP) SendMsgToUPFWithCompletion(_ upfMsgType, _, _ PacketForwardingRules) (uint8, bool) {
 	d.writes++
 	if d.writes == d.n {
-		return ie.CauseRequestRejected
+		return ie.CauseRequestRejected, true
 	}
 
-	return ie.CauseRequestAccepted
+	return ie.CauseRequestAccepted, true
 }
 
 // A modification refused after it stopped a URR's metering, at the write of what it

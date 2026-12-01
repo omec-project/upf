@@ -25,9 +25,10 @@ import (
 type addRefusingDP struct {
 	fakeDP
 
-	delFinishes bool
-	refuseDel   bool
-	writes      []upfMsgType
+	delFinishes   bool
+	refuseDel     bool
+	addUnfinished bool
+	writes        []upfMsgType
 }
 
 func (d *addRefusingDP) SendMsgToUPF(method upfMsgType, all, newRules PacketForwardingRules) uint8 {
@@ -42,7 +43,7 @@ func (d *addRefusingDP) SendMsgToUPFWithCompletion(
 
 	switch {
 	case method == upfMsgTypeAdd:
-		return ie.CauseRequestRejected, true
+		return ie.CauseRequestRejected, !d.addUnfinished
 	case d.refuseDel:
 		return ie.CauseRequestRejected, true
 	default:
@@ -174,4 +175,27 @@ func TestARejectedEstablishmentWhoseRollbackWasRefusedIsForgotten(t *testing.T) 
 	}
 
 	assertPoolIsWhole(t, pool, "a rejected establishment whose rollback was refused")
+}
+
+// A batch can be refused and unfinished at once: one rule declined while the RPC of
+// another failed, and may still land. Even a removal that finishes can then be overtaken
+// by that rule, so the session is kept -- with its address -- as when the removal itself
+// does not finish.
+func TestARejectedEstablishmentWhoseBatchDidNotFinishKeepsTheSession(t *testing.T) {
+	dp := &addRefusingDP{delFinishes: true, addUnfinished: true}
+	pConn, pool, _ := establishRollbackConn(t, dp)
+
+	if n := len(pConn.store.GetAllSessions()); n != 1 {
+		t.Fatalf("%d session(s) stored after a refused batch that did not finish, expected 1; "+
+			"a rule whose RPC failed may still land after the rollback", n)
+	}
+
+	if _, err := pool.LookupOrAllocIP(0xE001); err != nil {
+		t.Fatalf("the pool has no free address at all: %v", err)
+	}
+
+	if _, err := pool.LookupOrAllocIP(0xE002); err == nil {
+		t.Fatal("the address the kept session was given went back to the pool, " +
+			"while a PDR whose add may still land would match it")
+	}
 }

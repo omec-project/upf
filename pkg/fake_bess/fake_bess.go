@@ -51,6 +51,19 @@ func (b *FakeBESS) Stop() {
 	b.grpcServer.Stop()
 }
 
+// RefuseNextPdrAdd has the datapath decline the next add of the PDR with the given ID,
+// as a module whose table is full does: the RPC succeeds and its response carries the
+// error. Later adds of the PDR are taken as usual.
+func (b *FakeBESS) RefuseNextPdrAdd(pdrID uint32) {
+	b.service.refuseNextPdrAdd(pdrID)
+}
+
+// PdrAddHistory returns every PDR add the datapath took, in order, including those of
+// rules removed since -- which is what tells a test a rule was programmed at all.
+func (b *FakeBESS) PdrAddHistory() []FakePdr {
+	return b.service.pdrAddHistory()
+}
+
 func (b *FakeBESS) GetPdrTableEntries() (entries map[uint32][]FakePdr) {
 	entries = make(map[uint32][]FakePdr)
 	msgs := b.service.GetModuleState(pdrLookupModuleName)

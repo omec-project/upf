@@ -198,11 +198,11 @@ func (b *bess) AddSliceInfo(sliceInfo *SliceInfo) error {
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
 
-	done := make(chan bool, 1)
+	done := make(chan rpcOutcome, 1)
 
 	b.addSliceMeter(ctx, done, sliceMeterConfig)
 
-	completed, succeeded := b.GRPCJoin(1, Timeout, done)
+	completed, succeeded, _ := b.GRPCJoin(1, Timeout, done)
 
 	if !completed || !succeeded {
 		logger.BessLog.Errorln(errGRPCCallFailed)
@@ -236,8 +236,9 @@ func (b *bess) SendMsgToUPF(
 }
 
 // SendMsgToUPFWithCompletion programs the batch exactly as SendMsgToUPF does, and also
-// reports whether it finished within Timeout. The cause is the same one SendMsgToUPF
-// returns; finished is what that cause cannot say.
+// reports whether it finished: every command reported within Timeout, and every one was
+// answered by the datapath rather than lost to a failed RPC. The cause is the same one
+// SendMsgToUPF returns; finished is what that cause cannot say.
 func (b *bess) SendMsgToUPFWithCompletion(
 	method upfMsgType, rules PacketForwardingRules, updated PacketForwardingRules,
 ) (uint8, bool) {
@@ -262,7 +263,7 @@ func (b *bess) SendMsgToUPFWithCompletion(
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
 
-	done := make(chan bool, calls)
+	done := make(chan rpcOutcome, calls)
 
 	for _, pdr := range pdrs {
 		logger.BessLog.Debugln(method, pdr)
@@ -303,8 +304,8 @@ func (b *bess) SendMsgToUPFWithCompletion(
 		}
 	}
 
-	completed, succeeded := b.GRPCJoin(calls, Timeout, done)
-	if !completed || !succeeded {
+	completed, succeeded, confirmed := b.GRPCJoin(calls, Timeout, done)
+	if !completed || !succeeded || !confirmed {
 		logger.BessLog.Errorln(errGRPCCallFailed)
 	}
 
@@ -316,7 +317,11 @@ func (b *bess) SendMsgToUPFWithCompletion(
 		cause = ie.CauseRequestRejected
 	}
 
-	return cause, completed
+	// Finished is the stronger claim: every command was answered. A batch that joined in
+	// time can still hold a command whose RPC failed -- the context expiring first is the
+	// common case -- and what the datapath did with that one is as unknown as with a
+	// command that never reported.
+	return cause, completed && confirmed
 }
 
 func (b *bess) Exit() {
@@ -1067,11 +1072,11 @@ func (b *bess) setupSliceMeter(conf *Conf) {
 		ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 		defer cancel()
 
-		done := make(chan bool, 1)
+		done := make(chan rpcOutcome, 1)
 
 		b.addSliceMeter(ctx, done, conf.SliceMeterConfig)
 
-		completed, succeeded := b.GRPCJoin(1, Timeout, done)
+		completed, succeeded, _ := b.GRPCJoin(1, Timeout, done)
 		if !completed || !succeeded {
 			logger.BessLog.Errorln(errGRPCCallFailed)
 		}
@@ -1094,12 +1099,73 @@ const errnoNoEntry = 2
 // answer. It is also the common shape rather than a corner: the context these calls carry
 // is created before GRPCJoin's timer starts, so a slow datapath expires the context first
 // and every worker sees DeadlineExceeded while the join itself never times out. The
-// process* functions still return such errors, because their callers log them.
+// process* functions still return such errors, because their callers log them, and the
+// workers flag them rpcUncertain -- even when a later command is refused -- so that
+// SendMsgToUPFWithCompletion does not call the batch finished: a caller that releases a
+// UE address on a finished removal must not take a removal nobody answered for one that
+// happened.
 var errDatapathRefused = errors.New("the datapath refused the rule")
 
 // refused reports whether the datapath answered and declined.
 func refused(err error) bool {
 	return errors.Is(err, errDatapathRefused)
+}
+
+// rpcOutcome is what one worker of a batch reports to GRPCJoin about the rule it sent. It
+// is a set of flags, because the two things it reports are independent: a worker that
+// lost one command to a failed RPC and then had another refused is both, and reporting
+// only the refusal would have the batch confirmed while the lost command may still land.
+type rpcOutcome uint8
+
+const (
+	// rpcTaken: the datapath answered every command and took each one.
+	rpcTaken rpcOutcome = 0
+	// rpcRefused: the datapath declined a command, or the rule could not be translated
+	// or marshalled and so was not all sent.
+	rpcRefused rpcOutcome = 1 << 0
+	// rpcUncertain: at least one command failed without an answer -- most often an RPC
+	// that did not complete -- so whether the datapath holds it, or still will once the
+	// RPC lands, is unknown.
+	rpcUncertain rpcOutcome = 1 << 1
+)
+
+// rpcWorker accumulates what one worker learns from the commands it sends. A worker
+// reports w.outcome() on every exit, and sets finished once it has sent every command;
+// any earlier exit is a refusal, together with whatever uncertainty came before it.
+type rpcWorker struct {
+	uncertain bool
+	finished  bool
+}
+
+// stop records the result of one command and reports whether the worker has to give up
+// on its rule: only a refusal does. Any other error leaves the worker going, as it always
+// has, but makes its outcome uncertain.
+func (w *rpcWorker) stop(err error) bool {
+	if refused(err) {
+		return true
+	}
+
+	if err != nil {
+		w.uncertain = true
+	}
+
+	return false
+}
+
+// outcome is the worker's result: refused unless it finished, and uncertain if any
+// command it sent went unanswered, whichever way it ended.
+func (w *rpcWorker) outcome() rpcOutcome {
+	outcome := rpcTaken
+
+	if !w.finished {
+		outcome |= rpcRefused
+	}
+
+	if w.uncertain {
+		outcome |= rpcUncertain
+	}
+
+	return outcome
 }
 
 // commandOutcome reports what the datapath did with a module command: nil if it took it,
@@ -1159,10 +1225,10 @@ func (b *bess) processPDR(ctx context.Context, arg *anypb.Any, method upfMsgType
 	return commandOutcome("pdrLookup", method, methods[method], resp, err)
 }
 
-func (b *bess) addPDR(ctx context.Context, done chan<- bool, p pdr) {
+func (b *bess) addPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1224,18 +1290,18 @@ func (b *bess) addPDR(ctx context.Context, done chan<- bool, p pdr) {
 				return
 			}
 
-			if refused(b.processPDR(ctx, arg, upfMsgTypeAdd)) {
+			if w.stop(b.processPDR(ctx, arg, upfMsgTypeAdd)) {
 				return
 			}
 		}
-		completed = true
+		w.finished = true
 	}()
 }
 
-func (b *bess) delPDR(ctx context.Context, done chan<- bool, p pdr) {
+func (b *bess) delPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1279,29 +1345,29 @@ func (b *bess) delPDR(ctx context.Context, done chan<- bool, p pdr) {
 				return
 			}
 
-			if refused(b.processPDR(ctx, arg, upfMsgTypeDel)) {
+			if w.stop(b.processPDR(ctx, arg, upfMsgTypeDel)) {
 				return
 			}
 		}
-		completed = true
+		w.finished = true
 	}()
 }
 
-func (b *bess) addQER(ctx context.Context, done chan<- bool, qer qer) {
+func (b *bess) addQER(ctx context.Context, done chan<- rpcOutcome, qer qer) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		// Uplink
-		if refused(b.handleUplinkQER(ctx, qer)) {
+		if w.stop(b.handleUplinkQER(ctx, qer)) {
 			return
 		}
 		// Downlink
-		if refused(b.handleDownlinkQER(ctx, qer)) {
+		if w.stop(b.handleDownlinkQER(ctx, qer)) {
 			return
 		}
 
-		completed = true
+		w.finished = true
 	}()
 }
 
@@ -1424,10 +1490,10 @@ func (b *bess) addApplicationQER(ctx context.Context, gate uint64, srcIface uint
 	return b.processQER(ctx, arg, upfMsgTypeAdd, AppQerLookup)
 }
 
-func (b *bess) delQER(ctx context.Context, done chan<- bool, qer qer) {
+func (b *bess) delQER(ctx context.Context, done chan<- rpcOutcome, qer qer) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var srcIface uint8
 
@@ -1436,11 +1502,11 @@ func (b *bess) delQER(ctx context.Context, done chan<- bool, qer qer) {
 
 		switch qer.qosLevel {
 		case ApplicationQos:
-			if refused(b.delApplicationQER(ctx, srcIface, qer)) {
+			if w.stop(b.delApplicationQER(ctx, srcIface, qer)) {
 				return
 			}
 		case SessionQos:
-			if refused(b.delSessionQER(ctx, srcIface, qer)) {
+			if w.stop(b.delSessionQER(ctx, srcIface, qer)) {
 				return
 			}
 		}
@@ -1450,16 +1516,16 @@ func (b *bess) delQER(ctx context.Context, done chan<- bool, qer qer) {
 
 		switch qer.qosLevel {
 		case ApplicationQos:
-			if refused(b.delApplicationQER(ctx, srcIface, qer)) {
+			if w.stop(b.delApplicationQER(ctx, srcIface, qer)) {
 				return
 			}
 		case SessionQos:
-			if refused(b.delSessionQER(ctx, srcIface, qer)) {
+			if w.stop(b.delSessionQER(ctx, srcIface, qer)) {
 				return
 			}
 		}
 
-		completed = true
+		w.finished = true
 	}()
 }
 
@@ -1549,10 +1615,10 @@ func (b *bess) setActionValue(f far) uint8 {
 	return farDrop
 }
 
-func (b *bess) addFAR(ctx context.Context, done chan<- bool, far far) {
+func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1582,7 +1648,7 @@ func (b *bess) addFAR(ctx context.Context, done chan<- bool, far far) {
 			return
 		}
 
-		if refused(b.processFAR(ctx, arg, upfMsgTypeAdd)) {
+		if w.stop(b.processFAR(ctx, arg, upfMsgTypeAdd)) {
 			return
 		}
 
@@ -1598,14 +1664,14 @@ func (b *bess) addFAR(ctx context.Context, done chan<- bool, far far) {
 			b.sendPathMonitoring(ctx, upfMsgTypeAdd, register)
 		}
 
-		completed = true
+		w.finished = true
 	}()
 }
 
-func (b *bess) delFAR(ctx context.Context, done chan<- bool, far far) {
+func (b *bess) delFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg *anypb.Any
@@ -1625,7 +1691,7 @@ func (b *bess) delFAR(ctx context.Context, done chan<- bool, far far) {
 			return
 		}
 
-		if refused(b.processFAR(ctx, arg, upfMsgTypeDel)) {
+		if w.stop(b.processFAR(ctx, arg, upfMsgTypeDel)) {
 			return
 		}
 
@@ -1643,7 +1709,7 @@ func (b *bess) delFAR(ctx context.Context, done chan<- bool, far far) {
 			b.sendPathMonitoring(ctx, upfMsgTypeDel, unregister)
 		}
 
-		completed = true
+		w.finished = true
 	}()
 }
 
@@ -1669,10 +1735,10 @@ func (b *bess) processSliceMeter(ctx context.Context, arg *anypb.Any, method upf
 	return commandOutcome("sliceMeter", method, methods[method], resp, err)
 }
 
-func (b *bess) addSliceMeter(ctx context.Context, done chan<- bool, meterConfig SliceMeterConfig) {
+func (b *bess) addSliceMeter(ctx context.Context, done chan<- rpcOutcome, meterConfig SliceMeterConfig) {
 	go func() {
-		completed := false
-		defer func() { done <- completed }()
+		var w rpcWorker
+		defer func() { done <- w.outcome() }()
 
 		var (
 			arg                           *anypb.Any
@@ -1686,7 +1752,7 @@ func (b *bess) addSliceMeter(ctx context.Context, done chan<- bool, meterConfig 
 			return
 		}
 
-		if refused(b.processSliceMeter(ctx, arg, upfMsgTypeAdd)) {
+		if w.stop(b.processSliceMeter(ctx, arg, upfMsgTypeAdd)) {
 			return
 		}
 
@@ -1696,11 +1762,11 @@ func (b *bess) addSliceMeter(ctx context.Context, done chan<- bool, meterConfig 
 			return
 		}
 
-		if refused(b.processSliceMeter(ctx, arg, upfMsgTypeAdd)) {
+		if w.stop(b.processSliceMeter(ctx, arg, upfMsgTypeAdd)) {
 			return
 		}
 
-		completed = true
+		w.finished = true
 	}()
 }
 
@@ -1868,14 +1934,17 @@ func (b *bess) delSessionQER(ctx context.Context, srcIface uint8, qer qer) error
 }
 
 // GRPCJoin waits for the given number of asynchronous operations, each of which reports
-// exactly one result on done. It reports two separate things: whether the batch
-// completed within the timeout, and whether every operation in it succeeded.
+// exactly one outcome on done. It reports three separate things: whether the batch
+// completed within the timeout, whether none of its operations was refused, and whether
+// every one of them was answered -- none lost to an RPC that did not complete. A batch
+// that did not complete is neither.
 //
 // They are separate because they tell a caller different things about the datapath. A
 // batch that completed and failed leaves it in a state the caller knows: every operation
 // has finished and reported. A batch that timed out leaves an unknown subset programmed
 // and still in flight, so a caller cannot conclude anything about what the datapath now
-// holds.
+// holds -- and nor, for its own rule, can one that completed with an operation whose RPC
+// failed, which is what confirmed reports.
 //
 // It waits for every operation to report rather than returning as soon as one fails.
 // The callers use the result to decide what the datapath now holds, and an operation
@@ -1883,25 +1952,31 @@ func (b *bess) delSessionQER(ctx context.Context, srcIface uint8, qer qer) error
 // touches the same rule — leaving the datapath holding a rule the caller believes it
 // has already replaced. A failing batch therefore costs up to the full timeout instead
 // of returning at the first failure, which the timeout already bounds.
-func (b *bess) GRPCJoin(calls int, timeout time.Duration, done chan bool) (bool, bool) {
+func (b *bess) GRPCJoin(
+	calls int, timeout time.Duration, done chan rpcOutcome,
+) (completed, succeeded, confirmed bool) {
 	boom := time.After(timeout)
-	succeeded := true
+	succeeded, confirmed = true, true
 
 	for calls > 0 {
 		select {
-		case ok := <-done:
-			if !ok {
+		case outcome := <-done:
+			if outcome&rpcRefused != 0 {
 				logger.BessLog.Errorln("error making GRPC calls")
 
 				succeeded = false
 			}
 
+			if outcome&rpcUncertain != 0 {
+				confirmed = false
+			}
+
 			calls--
 		case <-boom:
 			logger.BessLog.Infoln("timed out adding entries")
-			return false, false
+			return false, false, false
 		}
 	}
 
-	return true, succeeded
+	return true, succeeded, confirmed
 }

@@ -5,6 +5,7 @@ package pfcpiface
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -339,5 +340,89 @@ func TestSendMsgToUPFWithCompletionReportsABatchThatFinished(t *testing.T) {
 
 	if _, finished := b.SendMsgToUPFWithCompletion(upfMsgTypeDel, rules, PacketForwardingRules{}); !finished {
 		t.Error("a batch the datapath answered is reported as not finished")
+	}
+}
+
+// A batch whose RPCs failed joins in time -- the workers all return -- but the datapath
+// answered none of them, so it may hold any of the rules, or come to once a late RPC
+// lands. Reported as finished, a caller that releases a UE address on a finished removal
+// would hand another UE an address a surviving rule still matches. The cause is the
+// accepted one TestSendMsgToUPFDoesNotRejectARuleWhoseRPCDidNotComplete requires.
+func TestSendMsgToUPFWithCompletionDoesNotFinishABatchWhoseRPCsFailed(t *testing.T) {
+	for _, method := range []upfMsgType{upfMsgTypeAdd, upfMsgTypeDel} {
+		for _, rules := range []PacketForwardingRules{
+			{pdrs: []pdr{{}}},
+			{fars: []far{{}}},
+			{qers: []qer{{}}},
+		} {
+			b := answeringBess(nil, status.Error(codes.DeadlineExceeded, "context deadline exceeded"))
+
+			cause, finished := b.SendMsgToUPFWithCompletion(method, rules, PacketForwardingRules{})
+			if cause != ie.CauseRequestAccepted || finished {
+				t.Errorf("SendMsgToUPFWithCompletion(%d, %+v) = (%d, %t) for RPCs that failed, "+
+					"want (%d, false)", method, rules, cause, finished, ie.CauseRequestAccepted)
+			}
+		}
+	}
+}
+
+// firstLostThenRefusedStub loses the first command to a failed RPC and refuses every one
+// after it, which is the order that let a worker's refusal hide the command it lost.
+type firstLostThenRefusedStub struct {
+	pb.BESSControlClient
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *firstLostThenRefusedStub) ModuleCommand(
+	_ context.Context, _ *pb.CommandRequest, _ ...grpc.CallOption,
+) (*pb.CommandResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.calls++
+	if s.calls == 1 {
+		return nil, status.Error(codes.DeadlineExceeded, "context deadline exceeded")
+	}
+
+	return &pb.CommandResponse{Error: &pb.Error{Code: errnoNoSpace, Errmsg: msgTableFull}}, nil
+}
+
+// A worker that sends more than one command -- a PDR whose port range expands into
+// several rules, a QER's uplink and downlink -- can lose one to a failed RPC and then have
+// a later one refused. The batch is refused, and it is not finished either: the lost
+// command may still land, so a caller must not release the address it matches.
+func TestSendMsgToUPFWithCompletionKeepsALostCommandBehindALaterRefusal(t *testing.T) {
+	multiPortPDR := pdr{}
+	multiPortPDR.appFilter.srcPortRange = newRangeMatchPortRange(100, 102)
+	multiPortPDR.appFilter.dstPortRange = newWildcardPortRange()
+
+	for _, tc := range []struct {
+		name   string
+		method upfMsgType
+		rules  PacketForwardingRules
+	}{
+		{"add of a multi-port PDR", upfMsgTypeAdd, PacketForwardingRules{pdrs: []pdr{multiPortPDR}}},
+		{"delete of a multi-port PDR", upfMsgTypeDel, PacketForwardingRules{pdrs: []pdr{multiPortPDR}}},
+		{"add of a QER", upfMsgTypeAdd, PacketForwardingRules{qers: []qer{{}}}},
+		{"delete of a QER", upfMsgTypeDel, PacketForwardingRules{qers: []qer{{}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &firstLostThenRefusedStub{}
+			b := &bess{client: stub}
+			b.readQciQosMap(&Conf{})
+
+			cause, finished := b.SendMsgToUPFWithCompletion(tc.method, tc.rules, PacketForwardingRules{})
+
+			if stub.calls < 2 {
+				t.Fatalf("the worker sent %d command(s), so it cannot lose one and then be refused", stub.calls)
+			}
+
+			if cause != ie.CauseRequestRejected || finished {
+				t.Errorf("SendMsgToUPFWithCompletion() = (%d, %t) for a lost command and a refused one, "+
+					"want (%d, false)", cause, finished, ie.CauseRequestRejected)
+			}
+		})
 	}
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2020 Intel Corporation
+// Copyright (C) 2020-Present Intel Corporation
 
 package pfcpiface
 
@@ -44,12 +44,11 @@ type upf struct {
 	enableGtpuMonitor bool
 	accessIface       string
 	coreIface         string
-	ippoolCidr        string
 	n4addr            string
 	accessIP          net.IP
 	coreIP            net.IP
 	nodeID            string
-	ippool            *IPPool
+	ippool            *IPPools
 	peers             []string
 	dnn               string
 	reportNotifyChan  chan uint64
@@ -185,6 +184,12 @@ func resolveNodeID(ctx context.Context, nodeID string) (string, error) {
 func NewUPF(conf *Conf, fp datapath) (*upf, error) {
 	var err error
 
+	// LoadConfigFile has already migrated a configuration read from disk; one built in
+	// code may still carry the legacy ue_ip_pool.
+	if err = migrateLegacyUEIPPool(conf); err != nil {
+		return nil, err
+	}
+
 	nodeID := conf.CPIface.NodeID
 	if conf.CPIface.UseFQDN && nodeID == "" {
 		nodeID, err = fqdnHostname()
@@ -208,7 +213,6 @@ func NewUPF(conf *Conf, fp datapath) (*upf, error) {
 		enableGtpuMonitor: conf.EnableGtpuPathMonitoring,
 		accessIface:       conf.AccessIface.IfName,
 		coreIface:         conf.CoreIface.IfName,
-		ippoolCidr:        conf.CPIface.UEIPPool,
 		nodeID:            nodeID,
 		datapath:          fp,
 		dnn:               conf.CPIface.Dnn,
@@ -288,9 +292,9 @@ func initTimersAndIPPool(u *upf, conf *Conf) error {
 	}
 
 	if u.enableUeIPAlloc {
-		u.ippool, err = NewIPPool(u.ippoolCidr)
+		u.ippool, err = newIPPoolsFromConf(conf.CPIface)
 		if err != nil {
-			return fmt.Errorf("initializing the IP pool for CIDR %q: %w", u.ippoolCidr, err)
+			return fmt.Errorf("initializing the IP pool for DNN pools %v: %w", conf.CPIface.UEIPPools, err)
 		}
 	}
 

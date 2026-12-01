@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Intel Corporation
 // Copyright 2022-present Open Networking Foundation
+// SPDX-License-Identifier: Apache-2.0
 
 package pfcpiface
 
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/omec-project/upf-epc/logger"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -96,7 +98,21 @@ type CPIfaceInfo struct {
 	HTTPPort        string   `json:"http_port"`
 	Dnn             string   `json:"dnn"`
 	EnableUeIPAlloc bool     `json:"enable_ue_ip_alloc"`
-	UEIPPool        string   `json:"ue_ip_pool"`
+	// UEIPPools holds the pools UE addresses are allocated from, one per DNN, selected
+	// by the Network Instance of the PDI.
+	UEIPPools []UEIPPoolInfo `json:"ue_ip_pools"`
+	// UEIPPool is the former single-pool key; it is deprecated and migrated into UEIPPools
+	// on load.
+	UEIPPool string `json:"ue_ip_pool"`
+	// ueIPPoolLegacy records that UEIPPools came from the legacy ue_ip_pool, whose single
+	// pool served every Network Instance and keeps doing so.
+	ueIPPoolLegacy bool
+}
+
+// UEIPPoolInfo : UE IP pool dedicated to one DNN.
+type UEIPPoolInfo struct {
+	Dnn  string `json:"dnn"`
+	Pool string `json:"pool"`
 }
 
 // IfaceType : Gateway interface struct.
@@ -156,11 +172,44 @@ func validateUsageReporting(conf Conf) error {
 	return nil
 }
 
+// legacyUEIPPoolDnn is the DNN given to a legacy ue_ip_pool when cpiface.dnn is not set.
+const legacyUEIPPoolDnn = "internet"
+
+// migrateLegacyUEIPPool turns the deprecated single ue_ip_pool into a ue_ip_pools entry for
+// cpiface.dnn (or "internet" when unset), so existing configurations keep working. The
+// pool still serves every Network Instance, as it did before pools were per DNN. It is
+// idempotent: a migrated configuration has no ue_ip_pool left.
+func migrateLegacyUEIPPool(conf *Conf) error {
+	if conf.CPIface.UEIPPool == "" {
+		return nil
+	}
+
+	if len(conf.CPIface.UEIPPools) > 0 {
+		return ErrInvalidArgumentWithReason("conf.UEIPPool", conf.CPIface.UEIPPool,
+			"ue_ip_pool is deprecated and cannot be combined with ue_ip_pools")
+	}
+
+	dnn := conf.CPIface.Dnn
+	if dnn == "" {
+		dnn = legacyUEIPPoolDnn
+	}
+
+	logger.InitLog.Warnf("ue_ip_pool is deprecated, use ue_ip_pools: [{\"dnn\": ..., \"pool\": ...}]; "+
+		"using it as the pool of dnn %q and of every other Network Instance", dnn)
+
+	conf.CPIface.UEIPPools = []UEIPPoolInfo{{Dnn: dnn, Pool: conf.CPIface.UEIPPool}}
+	conf.CPIface.UEIPPool = ""
+	conf.CPIface.ueIPPoolLegacy = true
+
+	return nil
+}
+
 func validateUEIPPoolAndPeers(conf Conf) error {
 	if conf.CPIface.EnableUeIPAlloc {
-		_, _, err := net.ParseCIDR(conf.CPIface.UEIPPool)
-		if err != nil {
-			return ErrInvalidArgumentWithReason("conf.UEIPPool", conf.CPIface.UEIPPool, err.Error())
+		// Checked without building the pools, which hold one entry per address and are
+		// built once, by NewUPF.
+		if err := validateIPPools(conf.CPIface.UEIPPools); err != nil {
+			return err
 		}
 	}
 
@@ -296,6 +345,10 @@ func LoadConfigFile(filepath string) (Conf, error) {
 		if conf.HeartBeatInterval == "" {
 			conf.HeartBeatInterval = hbIntervalDefault.String()
 		}
+	}
+
+	if err = migrateLegacyUEIPPool(&conf); err != nil {
+		return Conf{}, err
 	}
 
 	// Perform basic validation.
