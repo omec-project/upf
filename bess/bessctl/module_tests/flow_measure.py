@@ -59,6 +59,25 @@ class BessFlowMeasureTest(BessModuleTestCase):
         # Cleared: the next read of the same buffer has nothing left to report.
         self.assertEqual(len(follower.read(flag_to_read=FLAG_A, clear=True).statistics), 0)
 
+    # A read reports each histogram's sample count, its resolution and how many
+    # samples fell beyond its range, not only the percentiles asked for:
+    # a percentile can't tell a sample at the top of the range from one far
+    # beyond it.
+    def test_a_read_reports_the_histogram_counts(self):
+        ts, leader, follower = self.pipeline()
+        self.run_pipeline(ts, follower, 0, [packet()], [0])
+
+        self.assertEqual(leader.flip().old_flag, FLAG_A)
+        (stat,) = follower.read(
+            flag_to_read=FLAG_A, clear=True, latency_percentiles=[50]
+        ).statistics
+        for hist in (stat.latency, stat.jitter):
+            self.assertEqual(hist.count, 1)
+            self.assertEqual(hist.resolution_ns, 1000)
+            self.assertLessEqual(hist.above_range, hist.count)
+        self.assertEqual(len(stat.latency.percentile_values_ns), 1)
+        self.assertEqual(stat.latency.max_ns, stat.latency.total_ns)
+
     # The leader's own flag is authoritative, so asking it for the buffer
     # packets are still being counted in is a controller error.
     def test_the_leader_refuses_its_active_buffer(self):
