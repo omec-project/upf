@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/omec-project/upf-epc/logger"
+	"go.uber.org/zap"
 )
 
 const (
@@ -100,8 +100,8 @@ func (ipf *ipFilterRule) String() string {
 		ipf.action, ipf.direction, ipf.proto, ipf.src.IPNet, ipf.src.ports, ipf.dst.IPNet, ipf.dst.ports)
 }
 
-func parseFlowDesc(flowDesc, ueIP string) (*ipFilterRule, error) {
-	parseLog := logger.PfcpLog.With("flow-description", flowDesc, "ue-address", ueIP)
+func parseFlowDesc(flowDesc, ueIP string, log *zap.SugaredLogger) (*ipFilterRule, error) {
+	parseLog := log.With("flow-description", flowDesc, "ue-address", ueIP)
 	parseLog.Debugln("parsing flow description")
 
 	ipf := newIpFilterRule()

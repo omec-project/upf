@@ -5,9 +5,11 @@ package fake_bess
 
 import (
 	"context"
+	"syscall"
 	"testing"
 
 	"github.com/omec-project/upf-epc/pfcpiface/bess_pb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
@@ -27,6 +29,7 @@ func farAddArg(action uint64) *bess_pb.ExactMatchCommandAddArg {
 		Values: []*bess_pb.FieldData{
 			intField(action),
 			intField(0), intField(0), intField(0), intField(0), intField(0),
+			intField(0), // fwd_action, which the lawful-interception pipeline adds
 		},
 	}
 }
@@ -143,5 +146,92 @@ func TestTheTablesCanBeReadWhileTheyAreBeingProgrammed(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestAFarWithTheWrongValueCountIsRefused: the datapath refuses a FAR whose value count is not
+// farLookup's, and the fake does too, in the same shape: a successful RPC whose
+// CommandResponse carries EINVAL. The agent reads that as a refusal and rejects the session;
+// a gRPC error it would read as a request that did not complete, and answer accepted.
+func TestAFarWithTheWrongValueCountIsRefused(t *testing.T) {
+	b := NewFakeBESS()
+
+	add := func(em *bess_pb.ExactMatchCommandAddArg) (*bess_pb.CommandResponse, error) {
+		arg, err := anypb.New(em)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return b.service.ModuleCommand(context.Background(), &bess_pb.CommandRequest{
+			Name: farLookupModuleName, Cmd: addCmd, Arg: arg,
+		})
+	}
+
+	if resp, err := add(farAddArg(0)); err != nil || resp.GetError() != nil {
+		t.Fatalf("a seven-value FAR was refused: %v %v", err, resp.GetError())
+	}
+
+	six := farAddArg(0)
+	six.Values = six.Values[:6]
+	resp, err := add(six)
+	if err != nil {
+		t.Fatalf("the refusal came back as a failed RPC, which the agent reads as accepted: %v", err)
+	}
+	if got := resp.GetError().GetCode(); got != int32(syscall.EINVAL) {
+		t.Errorf("a six-value FAR was answered with errno %d, want EINVAL (%d)", got, syscall.EINVAL)
+	}
+	if n := len(b.GetFarTableEntries()); n != 1 {
+		t.Errorf("%d FARs stored, want the one accepted", n)
+	}
+
+	// A pipeline of another release declares another width, and then the agent's is the
+	// one refused.
+	b.DeclareFarLookupValues(6)
+	if resp, err := add(farAddArg(1)); err != nil || resp.GetError().GetCode() != int32(syscall.EINVAL) {
+		t.Errorf("a seven-value FAR against a six-value farLookup was answered %v %v, want EINVAL", resp.GetError(), err)
+	}
+}
+
+// TestADeleteOfARuleNotHeldIsAnsweredAsBESSAnswersIt: deleting a rule the module does not
+// hold is not a failed RPC in BESS. ExactMatch and WildcardMatch answer it with ENOENT in
+// a successful response, which the agent's delete path takes as the state it asked for;
+// Qos discards its table's answer and succeeds, and GtpuPathMonitoring logs the unknown
+// address and succeeds. The fake answered all four with a gRPC NotFound, which the agent
+// reads as a delete that did not complete.
+func TestADeleteOfARuleNotHeldIsAnsweredAsBESSAnswersIt(t *testing.T) {
+	b := NewFakeBESS()
+
+	for _, tc := range []struct {
+		module    string
+		arg       proto.Message
+		wantErrno int32
+	}{
+		{farLookupModuleName, &bess_pb.ExactMatchCommandDeleteArg{
+			Fields: []*bess_pb.FieldData{intField(1), intField(0xC0FFEE)},
+		}, int32(syscall.ENOENT)},
+		{pdrLookupModuleName, &bess_pb.WildcardMatchCommandDeleteArg{
+			Values: []*bess_pb.FieldData{intField(1)}, Masks: []*bess_pb.FieldData{intField(1)},
+		}, int32(syscall.ENOENT)},
+		{sessionQerModuleName, &bess_pb.QosCommandDeleteArg{
+			Fields: []*bess_pb.FieldData{intField(1)},
+		}, 0},
+		{gtpuPathMonitoringModuleName, &bess_pb.GtpuPathMonitoringCommandAddDeleteArg{GnbIp: 0x0a000001}, 0},
+	} {
+		t.Run(tc.module, func(t *testing.T) {
+			arg, err := anypb.New(tc.arg)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			resp, err := b.service.ModuleCommand(context.Background(), &bess_pb.CommandRequest{
+				Name: tc.module, Cmd: deleteCmd, Arg: arg,
+			})
+			if err != nil {
+				t.Fatalf("a delete of a rule not held came back as a failed RPC: %v", err)
+			}
+			if got := resp.GetError().GetCode(); got != tc.wantErrno {
+				t.Errorf("answered with errno %d, want %d", got, tc.wantErrno)
+			}
+		})
 	}
 }

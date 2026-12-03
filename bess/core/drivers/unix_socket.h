@@ -49,6 +49,13 @@
 
 class UnixSocketPort;
 
+/*!
+ * Requests a send buffer of `bytes` on `fd`: SO_SNDBUFFORCE, which may exceed
+ * net.core.wmem_max, and SO_SNDBUF, which that limit caps, where the process
+ * may not. Returns 0, or the errno of the SO_SNDBUF attempt.
+ */
+int SetSocketSendBuffer(int fd, int bytes);
+
 // We promise to block only in ppoll(),
 // and check IsExitRequested() afterward.
 // We must use the Sigmask() result
@@ -78,6 +85,7 @@ class UnixSocketPort final : public Port {
         min_rx_interval_ns_(),
         last_idle_ns_(),
         confirm_connect_(false),
+        sndbuf_(0),
         accept_thread_(this),
         listen_fd_(kNotConnectedFd),
         addr_(),
@@ -130,6 +138,12 @@ class UnixSocketPort final : public Port {
    * finished its accept() call and that the socket is now connected.
    */
   bool confirm_connect_;
+
+  /*!
+   * Send buffer requested on each accepted client socket, in bytes; 0 keeps the
+   * kernel default.
+   */
+  int sndbuf_;
 
   /*!
    * Function for the thread accepting and monitoring clients (accept thread).
