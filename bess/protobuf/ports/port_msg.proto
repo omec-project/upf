@@ -77,6 +77,14 @@ message UnixSocketPortArg {
   /// the port is connected.  This lets pybess avoid a race during
   /// testing.  See bessctl/test_utils.py for details.
   bool confirm_connect = 3;
+
+  /// If positive, the send buffer, in bytes, requested on the connected
+  /// client's socket, the one the port writes to. It bounds how many packets
+  /// the socket holds while the client is not reading; the client's receive
+  /// buffer does not. Set with SO_SNDBUFFORCE where the process may exceed
+  /// net.core.wmem_max, and with SO_SNDBUF, which that limit caps, otherwise. 0
+  /// keeps the kernel default.
+  int64 sndbuf = 4;
 }
 
 message VPortArg {

@@ -26,6 +26,21 @@ func NewFakeBESS() *FakeBESS {
 	}
 }
 
+// DeclareFarLookupValues makes farLookup declare n values per rule, as a pipeline of another
+// release would, so a FAR of any other width is refused the way BESS refuses it. Call it
+// before the agent writes its first FAR: like BESS, it does not touch rules already stored.
+func (b *FakeBESS) DeclareFarLookupValues(n int) {
+	b.service.mtx.Lock()
+	defer b.service.mtx.Unlock()
+
+	b.service.farValues = n
+	if m, ok := b.service.modules[farLookupModuleName].(*exactMatchModule); ok {
+		m.mutex.Lock()
+		m.values = n
+		m.mutex.Unlock()
+	}
+}
+
 // Run starts and runs the BESS gRPC server on the given address. Blocking until Stop is called.
 func (b *FakeBESS) Run(address string) error {
 	var lc net.ListenConfig

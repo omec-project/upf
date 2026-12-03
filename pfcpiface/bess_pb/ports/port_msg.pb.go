@@ -303,8 +303,15 @@ type UnixSocketPortArg struct {
 	/// the port is connected.  This lets pybess avoid a race during
 	/// testing.  See bessctl/test_utils.py for details.
 	ConfirmConnect bool `protobuf:"varint,3,opt,name=confirm_connect,json=confirmConnect,proto3" json:"confirm_connect,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	/// If positive, the send buffer, in bytes, requested on the connected
+	/// client's socket, the one the port writes to. It bounds how many packets
+	/// the socket holds while the client is not reading; the client's receive
+	/// buffer does not. Set with SO_SNDBUFFORCE where the process may exceed
+	/// net.core.wmem_max, and with SO_SNDBUF, which that limit caps, otherwise. 0
+	/// keeps the kernel default.
+	Sndbuf        int64 `protobuf:"varint,4,opt,name=sndbuf,proto3" json:"sndbuf,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UnixSocketPortArg) Reset() {
@@ -357,6 +364,13 @@ func (x *UnixSocketPortArg) GetConfirmConnect() bool {
 		return x.ConfirmConnect
 	}
 	return false
+}
+
+func (x *UnixSocketPortArg) GetSndbuf() int64 {
+	if x != nil {
+		return x.Sndbuf
+	}
+	return 0
 }
 
 type VPortArg struct {
@@ -531,11 +545,12 @@ const file_ports_port_msg_proto_rawDesc = "" +
 	" \x01(\bR\ahwcksum\x12#\n" +
 	"\rflow_profiles\x18\v \x03(\rR\fflowProfilesB\x06\n" +
 	"\x04portB\b\n" +
-	"\x06socket\"}\n" +
+	"\x06socket\"\x95\x01\n" +
 	"\x11UnixSocketPortArg\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12+\n" +
 	"\x12min_rx_interval_ns\x18\x02 \x01(\x03R\x0fminRxIntervalNs\x12'\n" +
-	"\x0fconfirm_connect\x18\x03 \x01(\bR\x0econfirmConnect\"\x8e\x02\n" +
+	"\x0fconfirm_connect\x18\x03 \x01(\bR\x0econfirmConnect\x12\x16\n" +
+	"\x06sndbuf\x18\x04 \x01(\x03R\x06sndbuf\"\x8e\x02\n" +
 	"\bVPortArg\x12\x16\n" +
 	"\x06ifname\x18\x01 \x01(\tR\x06ifname\x12\x18\n" +
 	"\x06docker\x18\x02 \x01(\tH\x00R\x06docker\x12%\n" +
