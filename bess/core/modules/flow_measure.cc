@@ -171,6 +171,25 @@ void FlowMeasure::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   RunNextModule(ctx, batch);
 }
 /*----------------------------------------------------------------------------------*/
+// Fills a read response's histogram from a Summary, as Measure does
+// (measure.cc). The percentiles alone hide how many samples there were, how
+// many fell beyond the histogram's range, and the min, mean and max.
+template <typename T>
+static void SetHistogram(
+    bess::pb::FlowMeasureReadResponse::Statistic::Histogram *r,
+    const T &summary, uint64_t bucket_width) {
+  r->set_count(summary.count);
+  r->set_above_range(summary.above_range);
+  r->set_resolution_ns(bucket_width);
+  r->set_min_ns(summary.min);
+  r->set_max_ns(summary.max);
+  r->set_avg_ns(summary.avg);
+  r->set_total_ns(summary.total);
+  for (const auto &val : summary.percentile_values) {
+    r->add_percentile_values_ns(val);
+  }
+}
+
 CommandResponse FlowMeasure::CommandReadStats(
     const bess::pb::FlowMeasureCommandReadArg &arg) {
   // Note: FLAG_VALUE_INVALID is a valid request here (see switch below); it
@@ -288,12 +307,10 @@ CommandResponse FlowMeasure::CommandReadStats(
     bess::pb::FlowMeasureReadResponse::Statistic stat;
     stat.set_fseid(table_key.fseid);
     stat.set_pdr(table_key.pdr);
-    for (const auto &lat_perc : lat_summary.percentile_values) {
-      stat.mutable_latency()->add_percentile_values_ns(lat_perc);
-    }
-    for (const auto &jitter_perc : jitter_summary.percentile_values) {
-      stat.mutable_jitter()->add_percentile_values_ns(jitter_perc);
-    }
+    SetHistogram(stat.mutable_latency(), lat_summary,
+                 SessionStats::kBucketWidthNs);
+    SetHistogram(stat.mutable_jitter(), jitter_summary,
+                 SessionStats::kBucketWidthNs);
     stat.set_total_packets(session_stat.pkt_count);
     stat.set_total_bytes(session_stat.byte_count);
     *resp.add_statistics() = stat;
