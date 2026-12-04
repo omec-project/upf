@@ -12,15 +12,18 @@ import (
 
 	pb "github.com/omec-project/upf-epc/pfcpiface/bess_pb"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // commandRecordingBESS is a BESS gRPC server that accepts every module command and
-// records which module was sent which command.
+// records which module was sent which command. It answers a read with readResponse,
+// if set.
 type commandRecordingBESS struct {
 	pb.UnimplementedBESSControlServer
 
-	mu       sync.Mutex
-	commands []string
+	mu           sync.Mutex
+	commands     []string
+	readResponse *anypb.Any
 }
 
 func (s *commandRecordingBESS) ModuleCommand(
@@ -30,6 +33,10 @@ func (s *commandRecordingBESS) ModuleCommand(
 	defer s.mu.Unlock()
 
 	s.commands = append(s.commands, req.GetName()+" "+req.GetCmd())
+
+	if req.GetArg().MessageIs(&pb.FlowMeasureCommandReadArg{}) {
+		return &pb.CommandResponse{Data: s.readResponse}, nil
+	}
 
 	return &pb.CommandResponse{}, nil
 }

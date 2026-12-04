@@ -54,6 +54,14 @@ const (
 	GB = 1000000000
 )
 
+// bessMaxRecvMsgSize caps a response from BESS. gRPC's default, 4 MiB, holds
+// about 50,000 flows of a FlowMeasure read, fewer than a flow measure table of
+// the example config's 200,000 entries can return. FlowMeasure clears the table
+// before it replies, so a response the client refused would lose that
+// interval's usage counts. 64 MiB holds a full table of that size even at the
+// largest encoding of every field, and gRPC allocates only what a message needs.
+const bessMaxRecvMsgSize = 64 << 20
+
 // notifyRedialInterval is how long to wait before reconnecting to the
 // datapath's notification socket after a dial or read failure. It is a variable
 // so that tests can shorten it.
@@ -982,7 +990,9 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) error {
 
 	b.endMarkerChan = make(chan []byte, 1024)
 
-	b.conn, err = grpc.NewClient(*bessIP, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	b.conn, err = grpc.NewClient(*bessIP,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(bessMaxRecvMsgSize)))
 	if err != nil {
 		return fmt.Errorf("creating the BESS gRPC client for %s: %w", *bessIP, err)
 	}
