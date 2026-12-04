@@ -159,6 +159,22 @@ class PerFlowQosMetricsTest(TrexTest, GrpcTest):
         dl = summary["postDlQos"]
         self.assertGreater(dl["flows"], 0, "BESS returned no downlink QoS stats")
 
+        # A histogram without its counts or percentiles would read as healthy
+        # below, so require that every flow was measured.
+        for hist in ("latency", "jitter"):
+            self.assertEqual(
+                dl[hist]["counted_flows"],
+                dl["flows"],
+                f"BESS returned a downlink {hist} sample count for only "
+                f"{dl[hist]['counted_flows']} of {dl['flows']} flows",
+            )
+            self.assertEqual(
+                dl[hist]["quantile_flows"],
+                dl["flows"],
+                f"BESS returned a downlink {hist} p90 for only "
+                f"{dl[hist]['quantile_flows']} of {dl['flows']} flows",
+            )
+
         for hist in ("latency", "jitter"):
             self.assertLessEqual(
                 dl[hist]["slow_share"],
@@ -222,6 +238,8 @@ def summarize(flows):
                 percentile(flow_quantiles, FLOWS_PERCENTILE) if flow_quantiles else 0
             ),
             "max_flow_p90_us": max(flow_quantiles, default=0),
+            "counted_flows": sum(1 for x in h if int(x.get("count", 0)) > 0),
+            "quantile_flows": len(flow_quantiles),
         }
 
     return summary
