@@ -260,6 +260,7 @@ func TestAnUnusableLIBlockDoesNotStopTheUserPlane(t *testing.T) {
 			c.KeepaliveTimeout, c.TriggerKeepalive = "5m", "10m"
 		}},
 		{"an unparseable keepalive_time_p1", func(c *LiConfig) { c.KeepaliveTimeP1 = "1min" }},
+		{"an unreadable tls_min_version", func(c *LiConfig) { c.TLSMinVersion = "1.1" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			li := complete()
