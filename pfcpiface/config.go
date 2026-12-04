@@ -83,6 +83,10 @@ type LiConfig struct {
 	NEID       string `json:"ne_id"`       // this NE's identifier (for X1 issue reports)
 	AdmfURL    string `json:"admf_url"`    // ADMF X1 endpoint for NE-initiated issue reports (optional)
 	AdmfID     string `json:"admf_id"`     // responsible ADMF identifier (for reports)
+	// TLSMinVersion is the lowest TLS version the LI connections accept (LI_T3, X3 and the reports
+	// to the ADMF), in both roles: "1.3" (the default when unset) or "1.2", for a peer that cannot
+	// do TLS 1.3.
+	TLSMinVersion string `json:"tls_min_version"`
 	// X1Listen is the address the CC-POI's LI_T3 triggering interface binds. The
 	// CC Triggering Function in the SMF tasks this UPF over it (TS 33.128 clause
 	// 6.2.3.3), which is where the warrant XID, the correlation identifier and the
