@@ -175,7 +175,7 @@ func startLIShipper(cfg *LiConfig, client pb.BESSControlClient, u *upf) error {
 		return errNoElementIdentifier
 	}
 
-	mat, err := mtls.Load(cfg.Cert, cfg.Key, cfg.CACert)
+	mat, err := loadLIMaterial(cfg)
 	if err != nil {
 		return err
 	}
@@ -1202,6 +1202,19 @@ func payloadFormatOf(pkt []byte) x2x3.PayloadFormat {
 	return x2x3.PayloadFormatIPv4
 }
 
+// loadLIMaterial loads this element's LI credentials with the lowest TLS version cfg asks for,
+// which applies to every connection built from them.
+func loadLIMaterial(cfg *LiConfig) (*mtls.Material, error) {
+	minVersion, err := mtls.ParseVersion(cfg.TLSMinVersion)
+	if err != nil {
+		// Not refused here: validateLiConfig refuses it once there is a reporter, built from
+		// these credentials, to tell the ADMF, and that report is sent on util's default floor.
+		return mtls.Load(cfg.Cert, cfg.Key, cfg.CACert)
+	}
+
+	return mtls.Load(cfg.Cert, cfg.Key, cfg.CACert, mtls.WithMinVersion(minVersion))
+}
+
 // validateLiConfig refuses a content-interception configuration this element cannot
 // carry out.
 //
@@ -1228,6 +1241,12 @@ func validateLiConfig(cfg *LiConfig) error {
 		if val == "" {
 			return fmt.Errorf("li: %s is required when li is configured", name)
 		}
+	}
+
+	// Nor a TLS floor this element cannot read: interception would run on one the operator did
+	// not choose.
+	if _, err := mtls.ParseVersion(cfg.TLSMinVersion); err != nil {
+		return fmt.Errorf("li: tls_min_version: %w", err)
 	}
 
 	// An unparseable keepalive timer is rejected rather than treated as the default: a
