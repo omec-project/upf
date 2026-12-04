@@ -59,7 +59,12 @@ class GrpcTest(BaseTest):
 
         # activate grpc connection to bess
         bess_server_addr = testutils.test_param_get("bess_upf_addr")
-        self.channel = grpc.insecure_channel(target=bess_server_addr)
+        # A FlowMeasure read returns every flow in the table and clears it, so
+        # take responses above gRPC's 4 MiB default, as pfcpiface does.
+        self.channel = grpc.insecure_channel(
+            target=bess_server_addr,
+            options=[("grpc.max_receive_message_length", 64 << 20)],
+        )
         self.bess_client = pb.BESSControlStub(self.channel)
 
     """
