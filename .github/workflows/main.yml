@@ -271,7 +271,7 @@ jobs:
       checks: write
       id-token: write
       attestations: write
-    uses: omec-project/.github/.github/workflows/e2e-test.yml@31eaa229af3f5e73c45cc7f165f614716f6b96f6 # v0.1.2
+    uses: omec-project/.github/.github/workflows/e2e-test.yml@dfd82dc66b45b8f3a3c80fe0a56c99a50dfeee63 # v0.1.3
     with:
       branch_name: ${{ github.ref }}
       image_list: ${{ needs.bess-changes.outputs.e2e_image_list }}
