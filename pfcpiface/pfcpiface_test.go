@@ -486,7 +486,9 @@ func (d *statsDP) SessionStats(pc *PfcpNodeCollector, ch chan<- prometheus.Metri
 	return nil
 }
 
-func TestStopDoesNotReadSessionStats(t *testing.T) {
+// The agent reads the session stats only when scraped: each read flips the
+// BESS FlowMeasure buffers, under whoever else is reading them.
+func TestStartAndStopDoNotReadSessionStats(t *testing.T) {
 	useTestRegistry(t)
 
 	port := freePort(t)
@@ -498,11 +500,8 @@ func TestStopDoesNotReadSessionStats(t *testing.T) {
 	done := runAgent(p)
 	waitForHTTP(t, port)
 
-	// Registering the node collector reads the stats once, which the PTF
-	// linerate tests rely on until they flip the buffers themselves.
-	before := dp.reads.Load()
-	if before == 0 {
-		t.Fatal("starting the agent didn't read the session stats")
+	if n := dp.reads.Load(); n != 0 {
+		t.Errorf("starting the agent read the session stats %d times, want 0", n)
 	}
 
 	p.Stop()
@@ -511,7 +510,7 @@ func TestStopDoesNotReadSessionStats(t *testing.T) {
 		t.Fatalf("Run returned %v, want nil", err)
 	}
 
-	if after := dp.reads.Load(); after != before {
-		t.Errorf("stopping the agent read the session stats %d times, want 0", after-before)
+	if n := dp.reads.Load(); n != 0 {
+		t.Errorf("starting and stopping the agent read the session stats %d times, want 0", n)
 	}
 }

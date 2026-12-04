@@ -161,8 +161,17 @@ func NewPFCPNodeCollector(node *PFCPNode) *PfcpNodeCollector {
 	}
 }
 
+// Describe writes the collector's fixed descriptors, rather than collecting to
+// find them: a collection reads the session stats, which flips the BESS
+// FlowMeasure buffers, and one that finds no sessions would leave Prometheus
+// unable to unregister the collector.
 func (col PfcpNodeCollector) Describe(ch chan<- *prometheus.Desc) {
-	prometheus.DescribeByCollect(col, ch)
+	ch <- col.sessionLatency
+	ch <- col.sessionJitter
+	ch <- col.sessionTxPackets
+	ch <- col.sessionRxPackets
+	ch <- col.sessionDroppedPackets
+	ch <- col.sessionTxBytes
 }
 
 func (col PfcpNodeCollector) Collect(ch chan<- prometheus.Metric) {

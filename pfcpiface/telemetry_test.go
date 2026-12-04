@@ -128,3 +128,27 @@ func TestCollectorsWithoutMetricReaders(t *testing.T) {
 		}
 	}
 }
+
+// Describing the PFCP node collector doesn't read the session stats, so
+// Prometheus can unregister it even when there are none to read.
+func TestPfcpNodeCollectorUnregisters(t *testing.T) {
+	for _, flowMeasure := range []bool{false, true} {
+		dp := &statsDP{}
+		node := &PFCPNode{upf: &upf{enableFlowMeasure: flowMeasure, datapath: dp}}
+		nc := NewPFCPNodeCollector(node)
+
+		reg := prometheus.NewRegistry()
+		if err := reg.Register(nc); err != nil {
+			t.Fatalf("flow measure %t: registering: %v", flowMeasure, err)
+		}
+
+		if !reg.Unregister(nc) {
+			t.Errorf("flow measure %t: the collector couldn't be unregistered", flowMeasure)
+		}
+
+		if n := dp.reads.Load(); n != 0 {
+			t.Errorf("flow measure %t: registering and unregistering read the session stats %d times, want 0",
+				flowMeasure, n)
+		}
+	}
+}
