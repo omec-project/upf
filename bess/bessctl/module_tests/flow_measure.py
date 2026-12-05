@@ -78,6 +78,31 @@ class BessFlowMeasureTest(BessModuleTestCase):
         self.assertEqual(len(stat.latency.percentile_values_ns), 1)
         self.assertEqual(stat.latency.max_ns, stat.latency.total_ns)
 
+    # A sample beyond the histogram's 100 us range is counted in above_range,
+    # the only trace a read keeps of how slow it was. A packet whose timestamp
+    # is 1 ns, set by SetMetadata instead of Timestamp, arrives seconds late,
+    # and its jitter against the fresh packet before it is just as large.
+    def test_a_read_counts_samples_beyond_the_range(self):
+        ts, leader, follower = self.pipeline()
+        stale = SetMetadata(
+            attrs=[
+                {"name": "timestamp", "size": 8, "value_bin": struct.pack("=Q", 1)},
+                {"name": "fseid", "size": 8, "value_bin": struct.pack("=Q", FSEID)},
+                {"name": "pdr_id", "size": 4, "value_bin": struct.pack("=I", PDR)},
+            ]
+        )
+        stale -> leader
+        self.run_pipeline(ts, follower, 0, [packet()], [0])
+        self.run_pipeline(stale, follower, 0, [packet()], [0])
+
+        self.assertEqual(leader.flip().old_flag, FLAG_A)
+        (stat,) = follower.read(
+            flag_to_read=FLAG_A, clear=True, latency_percentiles=[50]
+        ).statistics
+        for hist in (stat.latency, stat.jitter):
+            self.assertEqual(hist.count, 2)
+            self.assertEqual(hist.above_range, 1)
+
     # The leader's own flag is authoritative, so asking it for the buffer
     # packets are still being counted in is a controller error.
     def test_the_leader_refuses_its_active_buffer(self):
