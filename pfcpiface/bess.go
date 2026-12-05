@@ -18,6 +18,7 @@ import (
 	pb "github.com/omec-project/upf-epc/pfcpiface/bess_pb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/wmnsk/go-pfcp/ie"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
@@ -48,6 +49,23 @@ const (
 	farForwardU = 0x1
 	farDrop     = 0x2
 	farNotify   = 0x4
+	// Lawful Interception forward-and-duplicate actions: forward the subscriber's
+	// packet as usual AND tee a copy to the LI X3 egress. They are written to the
+	// FAR's fwd_action value, on which the BESS pipeline's executeFAR Split routes
+	// them to the LI Replicate tee (see conf). Downlink and uplink are distinct so
+	// the subscriber copy keeps its direction.
+	farForwardDAndDuplicate = 0x5
+	farForwardUAndDuplicate = 0x6
+	// farForwardUEncapAndDuplicate is the uplink variant for a FAR with outer header
+	// creation, toward another UPF over N9. GtpuEncap runs before executeFAR, so its
+	// copy is the GTP-U packet rather than the target's own, which the X3 shipper must
+	// know to read the target's packet and label the payload. The pipeline routes it
+	// to the same uplink tee as 6.
+	//
+	// **The pfcp-agent and the bess image ship together.** A pipeline older than this
+	// value has no executeFAR gate 7, and BESS drops a packet sent to an unconnected
+	// gate, so a new agent on an old pipeline would drop a target's N9 uplink.
+	farForwardUEncapAndDuplicate = 0x7
 	// Bit Rates.
 	KB = 1000
 	MB = 1000000
@@ -165,7 +183,7 @@ func (b *bess) sendPathMonitoring(ctx context.Context, method upfMsgType, gnb ui
 
 	arg, err := anypb.New(g)
 	if err != nil {
-		logger.BessLog.Infoln("error marshalling data", g, err)
+		batchLog(ctx).Infoln("error marshalling data", g, err)
 		return
 	}
 
@@ -230,7 +248,7 @@ func (b *bess) AddSliceInfo(sliceInfo *SliceInfo) error {
 func (b *bess) SendMsgToUPF(
 	method upfMsgType, rules PacketForwardingRules, updated PacketForwardingRules,
 ) uint8 {
-	cause, _ := b.SendMsgToUPFWithCompletion(method, rules, updated)
+	cause, _ := b.sendMsgToUPFBatch(method, rules, updated, true)
 
 	return cause
 }
@@ -241,6 +259,24 @@ func (b *bess) SendMsgToUPF(
 // SendMsgToUPF returns; finished is what that cause cannot say.
 func (b *bess) SendMsgToUPFWithCompletion(
 	method upfMsgType, rules PacketForwardingRules, updated PacketForwardingRules,
+) (uint8, bool) {
+	return b.sendMsgToUPFBatch(method, rules, updated, true)
+}
+
+// sendDuplicationPush is SendMsgToUPFWithCompletion for a modification the interception
+// plane makes on its own, outside any PFCP procedure: a warrant activated or withdrawn on an
+// established session. It is neither timed in upf_datapath_write_duration_seconds nor
+// written to the general log. Both are read by operators, and a modify write with no PFCP
+// Session Modification behind it would show anyone who reads either that a tasking changed.
+func (b *bess) sendDuplicationPush(all, updated PacketForwardingRules) (uint8, bool) {
+	return b.sendMsgToUPFBatch(upfMsgTypeMod, all, updated, false)
+}
+
+// sendMsgToUPFBatch programs the batch and gives the cause and whether it finished. A batch
+// made for a PFCP procedure is timed in datapathWriteDuration and logged in the general log;
+// see sendDuplicationPush for the one that is neither.
+func (b *bess) sendMsgToUPFBatch(
+	method upfMsgType, rules PacketForwardingRules, updated PacketForwardingRules, pfcpProcedure bool,
 ) (uint8, bool) {
 	// create context
 	cause := ie.CauseRequestAccepted
@@ -257,16 +293,25 @@ func (b *bess) SendMsgToUPFWithCompletion(
 
 	calls := len(pdrs) + len(fars) + len(qers)
 	if calls == 0 {
+		// Nothing was asked of the datapath, so there is nothing left unanswered.
 		return cause, true
 	}
 
+	// Timed from where the batch's deadline starts, so the histogram measures what it is
+	// read against.
+	writeStart := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
+
+	if !pfcpProcedure {
+		ctx = withoutGeneralLog(ctx)
+	}
+	log := batchLog(ctx)
 
 	done := make(chan rpcOutcome, calls)
 
 	for _, pdr := range pdrs {
-		logger.BessLog.Debugln(method, pdr)
+		log.Debugln(method, pdr)
 
 		switch method {
 		case upfMsgTypeAdd:
@@ -279,7 +324,7 @@ func (b *bess) SendMsgToUPFWithCompletion(
 	}
 
 	for _, far := range fars {
-		logger.BessLog.Debugln(method, far)
+		log.Debugln(method, far)
 
 		switch method {
 		case upfMsgTypeAdd:
@@ -292,7 +337,7 @@ func (b *bess) SendMsgToUPFWithCompletion(
 	}
 
 	for _, qer := range qers {
-		logger.BessLog.Debugln(method, qer)
+		log.Debugln(method, qer)
 
 		switch method {
 		case upfMsgTypeAdd:
@@ -304,9 +349,15 @@ func (b *bess) SendMsgToUPFWithCompletion(
 		}
 	}
 
-	completed, succeeded, confirmed := b.GRPCJoin(calls, Timeout, done)
+	completed, succeeded, confirmed := grpcJoin(log, calls, Timeout, done)
+	// Observed whatever the outcome: a batch that succeeded just inside the deadline is
+	// the interesting measurement, not only one that missed it.
+	if pfcpProcedure {
+		datapathWriteDuration.WithLabelValues(method.String()).Observe(time.Since(writeStart).Seconds())
+	}
+
 	if !completed || !succeeded || !confirmed {
-		logger.BessLog.Errorln(errGRPCCallFailed)
+		log.Errorln(errGRPCCallFailed)
 	}
 
 	// Reject only a batch that completed and reported a failure. A batch that timed out
@@ -1032,9 +1083,32 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) error {
 		b.startEndMarkerSender(pfcpCommAddr)
 	}
 
+	// Lawful Interception CC-POI: start the X3 shipper only when the opt-in Li
+	// config is present; silent otherwise.
+	if conf.Li != nil {
+		// The shipper owns its own goroutines and socket for the life of the process,
+		// so nothing here needs to hold on to it.
+		if err := startLIShipper(conf.Li, b.client, u); err != nil {
+			// Do not name the subsystem or echo err (which carries LI-identifying
+			// text) on the general BESS log: that would reveal to an unauthorized
+			// operator that this NE is LI-provisioned, which network-element-level
+			// undetectability forbids. No X1 channel exists yet at datapath init, so
+			// pending a restricted LI log sink this is surfaced only non-attributably.
+			declineOptionalSubsystem()
+		}
+	}
+
 	b.setupSliceMeter(conf)
 
 	return nil
+}
+
+// declineOptionalSubsystem logs that an optional datapath subsystem did not start, and
+// nothing that says which. The message names none, and the line is written without the
+// caller field the logger otherwise records, so the log line itself carries no file and
+// line.
+func declineOptionalSubsystem() {
+	logger.BessLog.WithOptions(zap.WithCaller(false)).Errorln("an optional datapath subsystem failed to initialise")
 }
 
 func (b *bess) startEndMarkerSender(addr string) {
@@ -1177,11 +1251,11 @@ func (w *rpcWorker) outcome() rpcOutcome {
 // a batch that timed out is answered accepted with an unknown subset of its rules in
 // place, and the session's later deletion names all of them. Reporting that as a refusal
 // would reject deletions that did exactly what they were asked to do.
-func commandOutcome(module string, method upfMsgType, methodName string,
+func commandOutcome(log *zap.SugaredLogger, module string, method upfMsgType, methodName string,
 	resp *pb.CommandResponse, err error,
 ) error {
 	if err != nil {
-		logger.BessLog.Errorf("%v %v did not complete: %v", module, methodName, err)
+		log.Errorf("%v %v did not complete: %v", module, methodName, err)
 
 		return err
 	}
@@ -1191,12 +1265,12 @@ func commandOutcome(module string, method upfMsgType, methodName string,
 	}
 
 	if method == upfMsgTypeDel && resp.GetError().GetCode() == errnoNoEntry {
-		logger.BessLog.Debugf("%v %v: the datapath did not hold the rule", module, methodName)
+		log.Debugf("%v %v: the datapath did not hold the rule", module, methodName)
 
 		return nil
 	}
 
-	logger.BessLog.Errorf("%v %v was refused: %v", module, methodName, resp.GetError())
+	log.Errorf("%v %v was refused: %v", module, methodName, resp.GetError())
 
 	return fmt.Errorf("%v %v: %v: %w", module, methodName, resp.GetError(), errDatapathRefused)
 }
@@ -1220,9 +1294,9 @@ func (b *bess) processPDR(ctx context.Context, arg *anypb.Any, method upfMsgType
 		Arg:  arg,
 	})
 
-	logger.BessLog.Debugf("pdrlookup resp: %v", resp)
+	batchLog(ctx).Debugf("pdrlookup resp: %v", resp)
 
-	return commandOutcome("pdrLookup", method, methods[method], resp, err)
+	return commandOutcome(batchLog(ctx), "pdrLookup", method, methods[method], resp, err)
 }
 
 func (b *bess) addPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
@@ -1245,11 +1319,11 @@ func (b *bess) addPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 		// Translate port ranges into ternary rule(s) and insert them one-by-one.
 		portRules, err := CreatePortRangeCartesianProduct(p.appFilter.srcPortRange, p.appFilter.dstPortRange)
 		if err != nil {
-			logger.BessLog.Errorln(err)
+			batchLog(ctx).Errorln(err)
 			return
 		}
 
-		logger.BessLog.Debugf("PDR rules %+v", portRules)
+		batchLog(ctx).Debugf("PDR rules %+v", portRules)
 
 		for _, r := range portRules {
 			f := &pb.WildcardMatchCommandAddArg{
@@ -1286,7 +1360,7 @@ func (b *bess) addPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 
 			arg, err = anypb.New(f)
 			if err != nil {
-				logger.BessLog.Infoln(errMarshalRule, f, err)
+				batchLog(ctx).Infoln(errMarshalRule, f, err)
 				return
 			}
 
@@ -1311,7 +1385,7 @@ func (b *bess) delPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 		// Translate port ranges into ternary rule(s) and insert them one-by-one.
 		portRules, err := CreatePortRangeCartesianProduct(p.appFilter.srcPortRange, p.appFilter.dstPortRange)
 		if err != nil {
-			logger.BessLog.Errorln(err)
+			batchLog(ctx).Errorln(err)
 			return
 		}
 
@@ -1341,7 +1415,7 @@ func (b *bess) delPDR(ctx context.Context, done chan<- rpcOutcome, p pdr) {
 
 			arg, err = anypb.New(f)
 			if err != nil {
-				logger.BessLog.Errorln(errMarshalRule, f, err)
+				batchLog(ctx).Errorln(errMarshalRule, f, err)
 				return
 			}
 
@@ -1383,7 +1457,7 @@ func (b *bess) handleUplinkQER(ctx context.Context, qer qer) error {
 	// Lookup QCI from QFI, else try default QCI.
 	qosVal, ok := b.qciQosMap[qer.qfi]
 	if !ok {
-		logger.BessLog.Debugf("number of config for qfi/qci: %v using default burst size", qer.qfi)
+		batchLog(ctx).Debugf("number of config for qfi/qci: %v using default burst size", qer.qfi)
 
 		qosVal = b.qciQosMap[0]
 	}
@@ -1424,7 +1498,7 @@ func (b *bess) handleDownlinkQER(ctx context.Context, qer qer) error {
 	// Lookup QCI from QFI, else try default QCI.
 	qosVal, ok := b.qciQosMap[qer.qfi]
 	if !ok {
-		logger.BessLog.Debugf("number of config for qfi/qci: %v using default burst size", qer.qfi)
+		batchLog(ctx).Debugf("number of config for qfi/qci: %v using default burst size", qer.qfi)
 
 		qosVal = b.qciQosMap[0]
 	}
@@ -1483,7 +1557,7 @@ func (b *bess) addApplicationQER(ctx context.Context, gate uint64, srcIface uint
 
 	arg, err = anypb.New(q)
 	if err != nil {
-		logger.BessLog.Errorln(errMarshalRule, q, err)
+		batchLog(ctx).Errorln(errMarshalRule, q, err)
 		return err
 	}
 
@@ -1547,7 +1621,7 @@ func (b *bess) delApplicationQER(
 
 	arg, err = anypb.New(q)
 	if err != nil {
-		logger.BessLog.Infoln(errMarshalRule, q, err)
+		batchLog(ctx).Infoln(errMarshalRule, q, err)
 		return err
 	}
 
@@ -1569,14 +1643,14 @@ func (b *bess) processFAR(ctx context.Context, arg *anypb.Any, method upfMsgType
 		Arg:  arg,
 	})
 
-	logger.BessLog.Debugf("farlookup resp: %v", resp)
+	batchLog(ctx).Debugf("farlookup resp: %v", resp)
 
-	return commandOutcome("farLookup", method, methods[method], resp, err)
+	return commandOutcome(batchLog(ctx), "farLookup", method, methods[method], resp, err)
 }
 
 func (b *bess) processGtpuPathMonitoring(ctx context.Context, arg *anypb.Any, method upfMsgType) {
 	if method != upfMsgTypeAdd && method != upfMsgTypeDel && method != upfMsgTypeClear {
-		logger.BessLog.Errorln(errInvalidMethodName, method)
+		batchLog(ctx).Errorln(errInvalidMethodName, method)
 		return
 	}
 
@@ -1588,13 +1662,24 @@ func (b *bess) processGtpuPathMonitoring(ctx context.Context, arg *anypb.Any, me
 		Arg:  arg,
 	})
 
-	logger.BessLog.Debugf("gtpuPathMonitoring resp: %v", resp)
+	batchLog(ctx).Debugf("gtpuPathMonitoring resp: %v", resp)
 
 	if err != nil || resp.GetError() != nil {
-		logger.BessLog.Errorf("gtpuPathMonitoring method failed with resp: %v, err: %v", resp, err)
+		batchLog(ctx).Errorf("gtpuPathMonitoring method failed with resp: %v, err: %v", resp, err)
 	}
 }
 
+// setActionValue returns the value written to the datapath's "action" attribute.
+//
+// This is NOT only a routing value: BESS's GtpuEncap reuses the same attribute as
+// the GTP-U PDU Session Container PDU Type (core/modules/gtpu_encap.cc registers
+// AddMetadataAttr("action", ...) and assigns it to psch->pdu_type). The stock
+// values are safe there purely because farForwardD == 0 and farForwardU == 1 are
+// also the only two valid PDU types, downlink and uplink. Anything else reaches
+// the RAN as a PDU type that does not exist.
+//
+// So this function must keep returning stock values only. The duplication signal
+// lives in setFwdActionValue instead.
 func (b *bess) setActionValue(f far) uint8 {
 	if (f.applyAction & ActionForward) != 0 {
 		switch f.dstIntf {
@@ -1615,6 +1700,29 @@ func (b *bess) setActionValue(f far) uint8 {
 	return farDrop
 }
 
+// setFwdActionValue returns the value the pipeline's executeFAR splits on. It is
+// the action value plus the three Lawful Interception variants (downlink, uplink,
+// and uplink toward another UPF), which route a forwarding packet through the
+// content-duplication tee as well as onward to the subscriber. Kept separate from
+// setActionValue because that attribute is also the GTP-U PDU Session Container PDU
+// Type and cannot carry these values.
+func (b *bess) setFwdActionValue(f far) uint8 {
+	if (f.applyAction&ActionForward) != 0 && f.Duplicates() {
+		switch f.dstIntf {
+		case ie.DstInterfaceAccess:
+			return farForwardDAndDuplicate
+		case ie.DstInterfaceCore, ie.DstInterfaceSGiLANN6LAN:
+			if f.tunnelType != 0 {
+				return farForwardUEncapAndDuplicate
+			}
+
+			return farForwardUAndDuplicate
+		}
+	}
+
+	return b.setActionValue(f)
+}
+
 func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 	go func() {
 		var w rpcWorker
@@ -1626,6 +1734,7 @@ func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 		)
 
 		action := b.setActionValue(far)
+		fwdAction := b.setFwdActionValue(far)
 		f := &pb.ExactMatchCommandAddArg{
 			Gate: uint64(far.tunnelType),
 			Fields: []*pb.FieldData{
@@ -1639,12 +1748,13 @@ func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 				intEnc(uint64(far.tunnelIP4Dst)), /* enb ip */
 				intEnc(uint64(far.tunnelTEID)),   /* enb teid */
 				intEnc(uint64(far.tunnelPort)),   /* udp gtpu port */
+				intEnc(uint64(fwdAction)),        /* fwd_action */
 			},
 		}
 
 		arg, err = anypb.New(f)
 		if err != nil {
-			logger.BessLog.Infoln(errMarshalRule, f, err)
+			batchLog(ctx).Infoln(errMarshalRule, f, err)
 			return
 		}
 
@@ -1687,7 +1797,7 @@ func (b *bess) delFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 
 		arg, err = anypb.New(f)
 		if err != nil {
-			logger.BessLog.Infoln(errMarshalRule, f, err)
+			batchLog(ctx).Infoln(errMarshalRule, f, err)
 			return
 		}
 
@@ -1730,9 +1840,9 @@ func (b *bess) processSliceMeter(ctx context.Context, arg *anypb.Any, method upf
 		},
 	)
 
-	logger.BessLog.Debugf("sliceMeter resp: %v", resp)
+	batchLog(ctx).Debugf("sliceMeter resp: %v", resp)
 
-	return commandOutcome("sliceMeter", method, methods[method], resp, err)
+	return commandOutcome(batchLog(ctx), "sliceMeter", method, methods[method], resp, err)
 }
 
 func (b *bess) addSliceMeter(ctx context.Context, done chan<- rpcOutcome, meterConfig SliceMeterConfig) {
@@ -1875,9 +1985,9 @@ func (b *bess) processQER(ctx context.Context, arg *anypb.Any, method upfMsgType
 		Arg:  arg,
 	})
 
-	logger.BessLog.Debugf("qerlookup resp: %v", resp)
+	batchLog(ctx).Debugf("qerlookup resp: %v", resp)
 
-	return commandOutcome(qosTableName, method, methods[method], resp, err)
+	return commandOutcome(batchLog(ctx), qosTableName, method, methods[method], resp, err)
 }
 
 func (b *bess) addSessionQER(ctx context.Context, gate uint64, srcIface uint8,
@@ -1904,7 +2014,7 @@ func (b *bess) addSessionQER(ctx context.Context, gate uint64, srcIface uint8,
 
 	arg, err = anypb.New(q)
 	if err != nil {
-		logger.BessLog.Errorln(errMarshalRule, q, err)
+		batchLog(ctx).Errorln(errMarshalRule, q, err)
 		return err
 	}
 
@@ -1926,7 +2036,7 @@ func (b *bess) delSessionQER(ctx context.Context, srcIface uint8, qer qer) error
 
 	arg, err = anypb.New(q)
 	if err != nil {
-		logger.BessLog.Errorln(errMarshalRule, q, err)
+		batchLog(ctx).Errorln(errMarshalRule, q, err)
 		return err
 	}
 
@@ -1955,6 +2065,13 @@ func (b *bess) delSessionQER(ctx context.Context, srcIface uint8, qer qer) error
 func (b *bess) GRPCJoin(
 	calls int, timeout time.Duration, done chan rpcOutcome,
 ) (completed, succeeded, confirmed bool) {
+	return grpcJoin(logger.BessLog, calls, timeout, done)
+}
+
+// grpcJoin is GRPCJoin logging to log, which a batch chooses with batchLog.
+func grpcJoin(
+	log *zap.SugaredLogger, calls int, timeout time.Duration, done chan rpcOutcome,
+) (completed, succeeded, confirmed bool) {
 	boom := time.After(timeout)
 	succeeded, confirmed = true, true
 
@@ -1962,7 +2079,7 @@ func (b *bess) GRPCJoin(
 		select {
 		case outcome := <-done:
 			if outcome&rpcRefused != 0 {
-				logger.BessLog.Errorln("error making GRPC calls")
+				log.Errorln("error making GRPC calls")
 
 				succeeded = false
 			}
@@ -1973,7 +2090,7 @@ func (b *bess) GRPCJoin(
 
 			calls--
 		case <-boom:
-			logger.BessLog.Infoln("timed out adding entries")
+			log.Infoln("timed out adding entries")
 			return false, false, false
 		}
 	}
