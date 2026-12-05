@@ -160,8 +160,16 @@ class PerFlowQosMetricsTest(TrexTest, GrpcTest):
         self.assertGreater(dl["flows"], 0, "BESS returned no downlink QoS stats")
 
         # A histogram without its counts or percentiles would read as healthy
-        # below, so require that every flow was measured.
+        # below, so require that every flow was measured, and every packet: a
+        # read by something else during the test, such as a /metrics scrape,
+        # would take part of the interval with it.
         for hist in ("latency", "jitter"):
+            self.assertEqual(
+                dl[hist]["packets"],
+                recv_packets,
+                f"BESS counted {dl[hist]['packets']} downlink {hist} samples, "
+                f"but TRex received {recv_packets} packets",
+            )
             self.assertEqual(
                 dl[hist]["counted_flows"],
                 dl["flows"],
