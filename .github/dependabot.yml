@@ -6,26 +6,21 @@
 version: 2
 updates:
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/ptf"
+      - "/bess/env"
     schedule:
       interval: "weekly"
       day: "sunday"
       time: "21:00"
       timezone: "America/Los_Angeles"
-  - package-ecosystem: "docker"
-    directory: "/ptf"
-    schedule:
-      interval: "weekly"
-      day: "sunday"
-      time: "21:00"
-      timezone: "America/Los_Angeles"
-  - package-ecosystem: "docker"
-    directory: "/bess/env"
-    schedule:
-      interval: "weekly"
-      day: "sunday"
-      time: "21:00"
-      timezone: "America/Los_Angeles"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-images:
+        patterns:
+          - "*"
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
@@ -33,6 +28,8 @@ updates:
       day: "thursday"
       time: "21:00"
       timezone: "America/Los_Angeles"
+    cooldown:
+      default-days: 7
     groups:
       omec-project:
         patterns:
@@ -44,6 +41,8 @@ updates:
       day: "thursday"
       time: "21:00"
       timezone: "America/Los_Angeles"
+    cooldown:
+      default-days: 7
     groups:
       # Scapy gets its own PR: the TRex client patch
       # ptf/patches/trex/0004-stl-calculate-scapy-offsets.patch relies on how
@@ -71,6 +70,8 @@ updates:
       day: "thursday"
       time: "21:00"
       timezone: "America/Los_Angeles"
+    cooldown:
+      default-days: 7
     groups:
       bess-python-deps:
         patterns:
@@ -82,7 +83,24 @@ updates:
       day: "tuesday"
       time: "21:00"
       timezone: "America/Los_Angeles"
+    cooldown:
+      default-days: 7
+      exclude:
+        - "omec-project/.github/*"
     groups:
       actions-deps:
+        patterns:
+          - "*"
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "21:00"
+      timezone: "America/Los_Angeles"
+    cooldown:
+      default-days: 7
+    groups:
+      pre-commit-hooks:
         patterns:
           - "*"
