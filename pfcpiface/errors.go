@@ -5,6 +5,8 @@ package pfcpiface
 import (
 	"errors"
 	"fmt"
+
+	"github.com/wmnsk/go-pfcp/ie"
 )
 
 var (
@@ -45,4 +47,34 @@ func ErrOperationFailedWithReason(operation any, reason string) error {
 
 func ErrOperationFailedWithParam(operation any, paramName string, paramValue any) error {
 	return fmt.Errorf("'%v' %w for %s=%v", operation, errFailed, paramName, paramValue)
+}
+
+// invalidIE is an IE a request is refused for: missing, when the IE is mandatory, or
+// present and impossible to decode. TS 29.244 clause 7.6 answers the first with "Mandatory
+// IE missing" and the second with "Mandatory IE incorrect", each with the type of the IE as
+// the Offending IE.
+type invalidIE struct {
+	ieType  uint16
+	missing bool
+	err     error
+}
+
+func (e *invalidIE) Error() string {
+	if e.missing {
+		return fmt.Sprintf("mandatory IE type %d missing: %v", e.ieType, e.err)
+	}
+
+	return fmt.Sprintf("IE type %d incorrect: %v", e.ieType, e.err)
+}
+
+func (e *invalidIE) Unwrap() error { return e.err }
+
+// errMissingIE refuses a request without the mandatory IE of type ieType.
+func errMissingIE(ieType uint16) error {
+	return &invalidIE{ieType: ieType, missing: true, err: ie.ErrIENotFound}
+}
+
+// errIncorrectIE refuses a request whose IE of type ieType could not be decoded.
+func errIncorrectIE(ieType uint16, err error) error {
+	return &invalidIE{ieType: ieType, err: err}
 }

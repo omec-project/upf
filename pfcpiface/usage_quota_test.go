@@ -663,7 +663,7 @@ func newQuotaSetup(t *testing.T, quota uint64) (*reportingSetup, *qerWritesDP) {
 	rs.localSEID = establishStaticSession(t, rs.pConn,
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewURRID(testURRID), ie.NewQERID(applicationQERID)),
 		downlinkFAR(),
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
 		createQuotaURR(quota))
 
 	return rs, dp
@@ -823,7 +823,7 @@ func TestAMessageGateWriteThatDidNotFinishIsWrittenAgainAtTheNextPoll(t *testing
 			rs.localSEID = establishStaticSession(t, rs.pConn,
 				corePDR(downlinkPDRID, firstUEAddress, ie.NewURRID(testURRID), ie.NewQERID(applicationQERID)),
 				downlinkFAR(),
-				ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
+				ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
 				createQuotaURR(0))
 
 			return rs, dp
@@ -869,7 +869,7 @@ func TestAQERAnUnfinishedModificationWroteIsWrittenAgainAtTheNextPoll(t *testing
 		closed bool
 	}{
 		{"moved by the marking", []*ie.IE{
-			ie.NewCreateQER(ie.NewQERID(applicationQERID+20), ie.NewMBR(lowerMBR, lowerMBR)),
+			ie.NewCreateQER(ie.NewQERID(applicationQERID+20), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
 		}, SessionQos, true},
 		{"updated with a grant", []*ie.IE{
 			ie.NewUpdateURR(ie.NewURRID(testURRID), ie.NewVolumeQuota(volumeTOVOL, 10*mb, 0, 0)),
@@ -951,8 +951,8 @@ func partialGateBatchSetup(t *testing.T) (*reportingSetup, *qerWritesDP) {
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewURRID(testURRID), ie.NewQERID(applicationQERID)),
 		corePDR(secondPDRID, secondUEAddress, ie.NewURRID(testURRID), ie.NewQERID(otherQuotaQERID)),
 		downlinkFAR(),
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-		ie.NewCreateQER(ie.NewQERID(otherQuotaQERID), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(otherQuotaQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
 		createQuotaURR(testQuota))
 
 	rs.reader.set(downlinkCounts(rs.localSEID, testQuota))
@@ -1029,7 +1029,7 @@ func TestAGateBatchTheDatapathTookOnlyPartOfIsWrittenAgainAtTheNextPoll(t *testi
 func TestAPollWritesEachQuotaGateEntryOnce(t *testing.T) {
 	rs, dp := duplicatedQERSetup(t)
 
-	rs.modify(t, ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR/2, lowerMBR/2)))
+	rs.modify(t, ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR/2, lowerMBR/2)))
 
 	held := 0
 
@@ -1801,7 +1801,7 @@ func duplicatedQERSetup(t *testing.T) (*reportingSetup, *qerWritesDP) {
 
 	rs, dp := newQuotaSetup(t, testQuota)
 
-	rs.modify(t, ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR/2, lowerMBR/2)))
+	rs.modify(t, ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR/2, lowerMBR/2)))
 
 	var levels []QosLevel
 
@@ -1939,7 +1939,7 @@ func (d *qerWritesDP) lastWriteAt(id uint32, level QosLevel) (qer, bool) {
 func (rs *reportingSetup) addAnUnusedQER(t *testing.T) {
 	t.Helper()
 
-	rs.modify(t, ie.NewCreateQER(ie.NewQERID(applicationQERID+20), ie.NewMBR(lowerMBR, lowerMBR)))
+	rs.modify(t, ie.NewCreateQER(ie.NewQERID(applicationQERID+20), openGates(), ie.NewMBR(lowerMBR, lowerMBR)))
 
 	if q := storedSession(t, rs.pConn, rs.localSEID).qers[0]; q.qosLevel != SessionQos {
 		t.Fatalf("the marking left QER %d at level %v, expected it the session QER", q.qerID, q.qosLevel)
@@ -2025,9 +2025,9 @@ func TestAModificationRewritesWhatTheMarkingMoved(t *testing.T) {
 			rs.localSEID = establishStaticSession(t, rs.pConn,
 				corePDR(downlinkPDRID, firstUEAddress, append([]*ie.IE{ie.NewURRID(testURRID)}, qerIDs...)...),
 				downlinkFAR(),
-				ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-				ie.NewCreateQER(ie.NewQERID(otherQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-				ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)),
+				ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+				ie.NewCreateQER(ie.NewQERID(otherQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+				ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
 				createQuotaURR(testQuota))
 
 			dp.mu.Lock()
@@ -2116,8 +2116,8 @@ func TestAQuotaClosedSessionQERTheMarkingReplacesIsNotWrittenOpenOverItsSuccesso
 				corePDR(downlinkPDRID, firstUEAddress, ie.NewURRID(testURRID), ie.NewQERID(sessionQERID)),
 				corePDR(secondPDRID, secondUEAddress, ie.NewQERID(otherQERID), ie.NewQERID(sessionQERID)),
 				downlinkFAR(),
-				ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)),
-				ie.NewCreateQER(ie.NewQERID(otherQERID), ie.NewMBR(highestMBR, highestMBR)),
+				ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
+				ie.NewCreateQER(ie.NewQERID(otherQERID), openGates(), ie.NewMBR(highestMBR, highestMBR)),
 				createQuotaURR(testQuota))
 
 			rs.reader.set(downlinkCounts(rs.localSEID, testQuota))
@@ -2200,8 +2200,8 @@ func TestAQEROnlyOnePDRAppliesDoesNotBecomeTheSessionQER(t *testing.T) {
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(sessionQERID)),
 		corePDR(secondPDRID, secondUEAddress, ie.NewQERID(sessionQERID)),
 		downlinkFAR(),
-		ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)),
-		ie.NewCreateQER(ie.NewQERID(otherQERID), ie.NewMBR(highestMBR, highestMBR)))
+		ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
+		ie.NewCreateQER(ie.NewQERID(otherQERID), openGates(), ie.NewMBR(highestMBR, highestMBR)))
 
 	dp.mu.Lock()
 	written := len(dp.writes)

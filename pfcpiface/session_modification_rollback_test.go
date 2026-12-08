@@ -352,8 +352,8 @@ func TestARollbackRemovesAQerTheWriteMovedBetweenTables(t *testing.T) {
 		corePDR(downlinkPDRID, firstUEAddress,
 			ie.NewQERID(applicationQERID), ie.NewQERID(sessionQERID)),
 		downlinkFAR(),
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-		ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
 	)
 
 	dp.calls = nil
@@ -419,8 +419,8 @@ func TestARollbackLeavesADuplicateTheMarkingRewrote(t *testing.T) {
 			localSEID := establishStaticSession(t, pConn,
 				corePDR(downlinkPDRID, firstUEAddress, qerIDs...),
 				downlinkFAR(),
-				ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-				ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)),
+				ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+				ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
 			)
 
 			// Nothing rejects a Create of an ID the session holds; CreatePDR appends.
@@ -581,7 +581,7 @@ func TestARollbackRemovesAQerTheMessageCreatedAndThenMoved(t *testing.T) {
 	dp.refuseNextWrite = true
 
 	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
 		ie.NewUpdateQER(ie.NewQERID(applicationQERID), ie.NewMBR(highestMBR, highestMBR)))
 
 	removed := rollbackDeletion(t, dp)

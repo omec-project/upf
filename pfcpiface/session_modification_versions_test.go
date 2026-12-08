@@ -40,8 +40,8 @@ func twoQerConn(t *testing.T) (*PFCPConn, *recordingDP, uint64) {
 		corePDR(downlinkPDRID, firstUEAddress,
 			ie.NewQERID(applicationQERID), ie.NewQERID(sessionQERID)),
 		downlinkFAR(),
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-		ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)))
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)))
 
 	session := storedSession(t, pConn, localSEID)
 	if q, _ := session.findQER(sessionQERID); q.qosLevel != SessionQos {
@@ -133,7 +133,7 @@ func TestACreateThenUpdateOfOneQerIsWrittenOnce(t *testing.T) {
 	dp.calls = nil
 
 	modifySession(t, pConn, localSEID,
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
 		ie.NewUpdateQER(ie.NewQERID(applicationQERID), ie.NewMBR(highestMBR, highestMBR)))
 
 	assertWrittenAsStored(t, pConn, dp, localSEID, applicationQERID, highestMBR)
