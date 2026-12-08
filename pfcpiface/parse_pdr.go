@@ -529,7 +529,7 @@ func (p *pdr) parseApplicationID(ie *ie.IE, appPFDs map[string]appPFD) error {
 
 	if appID != apfd.appID {
 		return ErrInvalidArgumentWithReason("application ID", appID,
-			fmt.Sprintf("its PFD is stored under application ID %q", apfd.appID))
+			fmt.Sprintf("the PFD stored under it carries application ID %q", apfd.appID))
 	}
 
 	for _, flowDesc := range apfd.flowDescs {
