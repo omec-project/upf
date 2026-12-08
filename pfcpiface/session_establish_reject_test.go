@@ -55,8 +55,11 @@ func choosePDR() *ie.IE {
 // cause is asserted rather than returned because it is what says the refusal came from
 // the parse loop: a request refused before NewPFCPSession -- a NodeID that does not match
 // the association, say -- has allocated nothing and counted nothing, so it would satisfy
-// every assertion in this file while exercising none of it.
-func rejectEstablishment(t *testing.T, pConn *PFCPConn, wantCause uint8, rules ...*ie.IE) {
+// every assertion in this file while exercising none of it. The response is returned for
+// the caller to check what else it carries.
+func rejectEstablishment(
+	t *testing.T, pConn *PFCPConn, wantCause uint8, rules ...*ie.IE,
+) *message.SessionEstablishmentResponse {
 	t.Helper()
 
 	ies := []*ie.IE{
@@ -90,6 +93,8 @@ func rejectEstablishment(t *testing.T, pConn *PFCPConn, wantCause uint8, rules .
 			"a refusal from elsewhere in the handler does not reach what this test covers",
 			cause, wantCause)
 	}
+
+	return seres
 }
 
 // TestAPDRThatFailedToParseReleasesTheAddressItAllocated is the one the session's own

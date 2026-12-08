@@ -19,16 +19,17 @@ func (s *PFCPSession) CreateQER(q qer) {
 	s.qers = append(s.qers, q)
 }
 
-// UpdateQER updates existing qer in the session.
-func (s *PFCPSession) UpdateQER(q qer) error {
+// UpdateQER applies an Update QER to the QER of its ID in the session, and returns the
+// QER the session now holds. The fields the update leaves out keep their values.
+func (s *PFCPSession) UpdateQER(u qerUpdate) (qer, error) {
 	for idx, v := range s.qers {
-		if v.qerID == q.qerID {
-			s.qers[idx] = q
-			return nil
+		if v.qerID == u.values.qerID {
+			s.qers[idx] = u.applyTo(v)
+			return s.qers[idx], nil
 		}
 	}
 
-	return ErrNotFound("QER")
+	return qer{}, ErrNotFound("QER")
 }
 
 // Int version of code present at https://github.com/juliangruber/go-intersect

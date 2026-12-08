@@ -88,20 +88,22 @@ func establishStaticSession(t *testing.T, pConn *PFCPConn, rules ...*ie.IE) uint
 // The error alone does not say where the refusal came from: the session lookup's wraps
 // the same errNotFound a Remove of an absent rule does. What separates them is the
 // response -- the lookup answers "Session context not found" under SEID 0, every return
-// after it CauseRequestRejected under the session's SEID. Both are asserted, because a
-// test whose fixture stopped reaching the loops would otherwise find the store unchanged
-// for the wrong reason and pass.
+// after it the cause refusalCause gives its error under the session's SEID: "Request
+// rejected", or "Mandatory IE missing" or "Mandatory IE incorrect" for a rule an IE of
+// which is missing or malformed. Both are asserted, because a test whose fixture stopped
+// reaching the loops would otherwise find the store unchanged for the wrong reason and
+// pass.
 func refuseModification(t *testing.T, pConn *PFCPConn, localSEID uint64, at error, ies ...*ie.IE) {
 	t.Helper()
 
-	rsp, err := pConn.handleSessionModificationRequest(
+	rsp, refusal := pConn.handleSessionModificationRequest(
 		message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, ies...))
-	if err == nil {
+	if refusal == nil {
 		t.Fatal("the modification was accepted, so this test proves nothing")
 	}
 
-	if !errors.Is(err, at) {
-		t.Fatalf("the modification was refused with %q, expected a refusal at %q", err, at)
+	if !errors.Is(refusal, at) {
+		t.Fatalf("the modification was refused with %q, expected a refusal at %q", refusal, at)
 	}
 
 	smres, ok := rsp.(*message.SessionModificationResponse)
@@ -124,9 +126,8 @@ func refuseModification(t *testing.T, pConn *PFCPConn, localSEID uint64, at erro
 		t.Fatalf("could not read the Cause of the rejection: %v", err)
 	}
 
-	if cause != ie.CauseRequestRejected {
-		t.Fatalf("the modification was refused with cause %d, expected %d",
-			cause, ie.CauseRequestRejected)
+	if want := refusalCause(refusal); cause != want || cause == ie.CauseSessionContextNotFound {
+		t.Fatalf("the modification was refused with cause %d, expected %d", cause, want)
 	}
 }
 
@@ -263,8 +264,8 @@ func TestARefusedModificationDoesNotReorderAStoredQERList(t *testing.T) {
 		corePDR(downlinkPDRID, firstUEAddress,
 			ie.NewQERID(applicationQERID), ie.NewQERID(sessionQERID)),
 		downlinkFAR(),
-		ie.NewCreateQER(ie.NewQERID(applicationQERID), ie.NewMBR(lowerMBR, lowerMBR)),
-		ie.NewCreateQER(ie.NewQERID(sessionQERID), ie.NewMBR(higherMBR, higherMBR)),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
 	)
 
 	// The session QER is the one with the larger MBR, so raising the other one's makes

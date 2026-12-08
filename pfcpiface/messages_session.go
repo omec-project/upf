@@ -105,6 +105,7 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 			ie.NewCause(cause),
 		)
 		seres.FailedRuleID = failedRuleID(err)
+		seres.OffendingIE = offendingIE(err)
 
 		return seres, errProcess(err)
 	}
@@ -444,6 +445,7 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 			ie.NewCause(refusalCause(err)),
 		)
 		smres.FailedRuleID = failedRuleID(err)
+		smres.OffendingIE = offendingIE(err)
 
 		return smres, err
 	}
@@ -646,18 +648,12 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	}
 
 	for _, uQER := range smreq.UpdateQER {
-		var (
-			q   qer
-			err error
-		)
-
-		if err = q.parseQER(uQER, localSEID); err != nil {
+		u, err := parseQERUpdate(uQER)
+		if err != nil {
 			return sendError(err)
 		}
 
-		q.fseidIP = fseidIP
-
-		err = session.UpdateQER(q)
+		q, err := session.UpdateQER(u)
 		if err != nil {
 			logger.PfcpLog.Errorln("session QER update failed", err)
 			continue
@@ -669,8 +665,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	session.MarkSessionQer(session.qers)
 
 	// A quota gate follows the URRs: a new quota reopens it, a zero one closes it, and an
-	// Update QER, which replaces the rule, keeps it as the URRs say. The QERs whose gate
-	// changed are written with the message's updates, after the selection below.
+	// Update QER, which changes only the control plane's fields, keeps it as the URRs
+	// say. The QERs whose gate changed are written with the message's updates, after the
+	// selection below.
 	var gated []qer
 	if upf.enableUsageReporting {
 		gated = session.applyQuotaGates()
@@ -1255,16 +1252,23 @@ const causeAllDynamicAddressesAreOccupied uint8 = 79
 // or a PDR its datapath cannot program (clauses 6.3.2.3 and 6.3.3.3), "Service not
 // supported" for a query for usage reports (clause 8.2.1), "All dynamic addresses are
 // occupied" when the UE IP pool of the Network Instance is exhausted (clause 8.2.1),
-// "Request rejected" otherwise.
+// "Mandatory IE missing" or "Mandatory IE incorrect" for an IE that is missing or cannot
+// be decoded (clause 7.6), "Request rejected" otherwise.
 func refusalCause(err error) uint8 {
 	var (
 		urr            *urrNotActedOn
 		unprogrammable *pdrNotProgrammable
 	)
 
+	invalid, isInvalid := errors.AsType[*invalidIE](err)
+
 	switch {
 	case errors.As(err, &urr), errors.As(err, &unprogrammable):
 		return ie.CauseRuleCreationModificationFailure
+	case isInvalid && invalid.missing:
+		return ie.CauseMandatoryIEMissing
+	case isInvalid:
+		return ie.CauseMandatoryIEIncorrect
 	case errors.Is(err, errQueryNotSupported):
 		return ie.CauseServiceNotSupported
 	case errors.Is(err, errPoolExhausted):
@@ -1286,6 +1290,17 @@ func failedRuleID(err error) *ie.IE {
 	var unprogrammable *pdrNotProgrammable
 	if errors.As(err, &unprogrammable) {
 		return ie.NewFailedRuleID(ie.RuleIDTypePDR, uint32(unprogrammable.pdrID))
+	}
+
+	return nil
+}
+
+// offendingIE names the IE a refusal with "Mandatory IE missing" or "Mandatory IE
+// incorrect" is for, which the response then carries (clause 7.6); nil for any other
+// refusal.
+func offendingIE(err error) *ie.IE {
+	if invalid, ok := errors.AsType[*invalidIE](err); ok {
+		return ie.NewOffendingIE(invalid.ieType)
 	}
 
 	return nil

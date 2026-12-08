@@ -69,57 +69,142 @@ func (q qer) String() string {
 		qosLevel, q.ulStatus, q.dlStatus)
 }
 
+// qerFields records which of a QER's conditional fields a Create or Update QER carried.
+type qerFields struct {
+	qfi, gateStatus, mbr, gbr bool
+}
+
+// parseQERFields reads the fields of a Create or Update QER. A field that is present
+// but malformed is refused as incorrect; one that is absent is left zero and unmarked in
+// fields. The QER ID is mandatory in both, and refused as missing. Only the first of
+// a repeated IE is read: TS 29.244 clause 7.6.10 has the repetitions ignored, malformed
+// or not.
+func parseQERFields(ies []*ie.IE) (q qer, fields qerFields, err error) {
+	var hasID bool
+
+	for _, x := range ies {
+		switch {
+		case x.Type == ie.QERID && !hasID:
+			if q.qerID, err = x.QERID(); err != nil {
+				return qer{}, qerFields{}, errIncorrectIE(ie.QERID, err)
+			}
+
+			hasID = true
+		case x.Type == ie.QFI && !fields.qfi:
+			if q.qfi, err = x.QFI(); err != nil {
+				return qer{}, qerFields{}, errIncorrectIE(ie.QFI, err)
+			}
+
+			fields.qfi = true
+		case x.Type == ie.GateStatus && !fields.gateStatus:
+			if q.ulStatus, q.dlStatus, err = x.GateStatusULDL(); err != nil {
+				return qer{}, qerFields{}, errIncorrectIE(ie.GateStatus, err)
+			}
+
+			fields.gateStatus = true
+		case x.Type == ie.MBR && !fields.mbr:
+			if q.ulMbr, err = x.MBRUL(); err == nil {
+				q.dlMbr, err = x.MBRDL()
+			}
+
+			if err != nil {
+				return qer{}, qerFields{}, errIncorrectIE(ie.MBR, err)
+			}
+
+			fields.mbr = true
+		case x.Type == ie.GBR && !fields.gbr:
+			if q.ulGbr, err = x.GBRUL(); err == nil {
+				q.dlGbr, err = x.GBRDL()
+			}
+
+			if err != nil {
+				return qer{}, qerFields{}, errIncorrectIE(ie.GBR, err)
+			}
+
+			fields.gbr = true
+		}
+	}
+
+	if !hasID {
+		return qer{}, qerFields{}, errMissingIE(ie.QERID)
+	}
+
+	return q, fields, nil
+}
+
+// parseQER reads a Create QER. The QER ID and the Gate Status are mandatory (TS 29.244
+// Table 7.5.2.5-1); the QFI, MBR and GBR are conditional, and absent are zero: a non-GBR
+// flow carries no GBR. A Create QER without a Gate Status is refused rather than read as
+// one with both gates open (0), which would let through traffic the control plane may
+// have meant to stop.
 func (q *qer) parseQER(ie1 *ie.IE, seid uint64) error {
-	qerID, err := ie1.QERID()
+	ies, err := ie1.CreateQER()
 	if err != nil {
-		logger.PfcpLog.Errorln("could not read QER ID")
+		return errIncorrectIE(ie.CreateQER, err)
+	}
+
+	parsed, fields, err := parseQERFields(ies)
+	if err != nil {
+		logger.PfcpLog.Errorln("could not parse Create QER:", err)
 		return err
 	}
 
-	qfi, err := ie1.QFI()
-	if err != nil {
-		logger.PfcpLog.Errorln("could not read QFI")
+	if !fields.gateStatus {
+		err = errMissingIE(ie.GateStatus)
+		logger.PfcpLog.Errorln("could not parse Create QER:", err)
+
+		return err
 	}
 
-	gsUL, err := ie1.GateStatusUL()
-	if err != nil {
-		logger.PfcpLog.Errorln("could not read Gate status uplink")
-	}
-
-	gsDL, err := ie1.GateStatusDL()
-	if err != nil {
-		logger.PfcpLog.Errorln("could not read Gate status downlink")
-	}
-
-	mbrUL, err := ie1.MBRUL()
-	if err != nil {
-		logger.PfcpLog.Errorln("could not read MBRUL")
-	}
-
-	mbrDL, err := ie1.MBRDL()
-	if err != nil {
-		logger.PfcpLog.Errorln("could not read MBRDL")
-	}
-
-	gbrUL, err := ie1.GBRUL()
-	if err != nil {
-		logger.PfcpLog.Warnln("could not read GBRUL. It might be because of non-GBR flow")
-	}
-
-	gbrDL, err := ie1.GBRDL()
-	if err != nil {
-		logger.PfcpLog.Warnln("could not read GBRDL. It might be because of non-GBR flow")
-	}
-
-	q.qerID = qerID
-	q.qfi = qfi
-	q.ulStatus = gsUL
-	q.dlStatus = gsDL
-	q.ulMbr = mbrUL
-	q.dlMbr = mbrDL
-	q.ulGbr = gbrUL
-	q.dlGbr = gbrDL
-	q.fseID = seid
+	parsed.fseID = seid
+	*q = parsed
 
 	return nil
+}
+
+// qerUpdate is an Update QER: the fields it carries replace those of the QER it names,
+// and the fields it leaves out keep their values. TS 29.244 Table 7.5.4.5-1, NOTE 1: the
+// control plane includes only the IEs that change, and the UP function continues to
+// apply the values previously received for the IEs not present.
+type qerUpdate struct {
+	values qer
+	fields qerFields
+}
+
+// parseQERUpdate reads an Update QER. Only the QER ID is mandatory.
+func parseQERUpdate(ie1 *ie.IE) (qerUpdate, error) {
+	ies, err := ie1.UpdateQER()
+	if err != nil {
+		return qerUpdate{}, errIncorrectIE(ie.UpdateQER, err)
+	}
+
+	values, fields, err := parseQERFields(ies)
+	if err != nil {
+		logger.PfcpLog.Errorln("could not parse Update QER:", err)
+		return qerUpdate{}, err
+	}
+
+	return qerUpdate{values: values, fields: fields}, nil
+}
+
+// applyTo returns q with the fields the update carries replaced. Everything else, the
+// UPF's own state included -- its level and its quota gate -- is q's.
+func (u qerUpdate) applyTo(q qer) qer {
+	if u.fields.qfi {
+		q.qfi = u.values.qfi
+	}
+
+	if u.fields.gateStatus {
+		q.ulStatus, q.dlStatus = u.values.ulStatus, u.values.dlStatus
+	}
+
+	if u.fields.mbr {
+		q.ulMbr, q.dlMbr = u.values.ulMbr, u.values.dlMbr
+	}
+
+	if u.fields.gbr {
+		q.ulGbr, q.dlGbr = u.values.ulGbr, u.values.dlGbr
+	}
+
+	return q
 }
