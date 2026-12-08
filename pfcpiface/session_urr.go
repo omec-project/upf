@@ -358,8 +358,14 @@ func (u *urr) checkQuota() {
 	us := &u.usage
 
 	if us.quotaExhausted {
-		if us.quotaAwaitingUsage && u.hasVolumeToReport() {
+		// A quota of zero waits for volume to report, and goes back to waiting if VOLUM is
+		// turned off again before its report is generated. A reached quota is reported
+		// whatever the report carries.
+		switch {
+		case us.quotaAwaitingUsage && u.hasVolumeToReport():
 			us.quotaAwaitingUsage, us.quotaReportDue = false, true
+		case us.quotaReportDue && !u.hasVolumeToReport() && !u.volumeQuota.reachedBy(us.toQuota):
+			us.quotaAwaitingUsage, us.quotaReportDue = true, false
 		}
 
 		return
