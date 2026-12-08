@@ -338,7 +338,9 @@ func TestPathMonitoringSimulateDeleteUndoesSimulateCreate(t *testing.T) {
 		return &upf{datapath: b, accessIP: net.ParseIP("192.168.0.1"), coreIP: net.ParseIP("10.0.10.1")}
 	}
 
-	simUPF(creating).sim(simModeCreate, info)
+	if err := simUPF(creating).sim(simModeCreate, info); err != nil {
+		t.Fatalf("simulate create: %v", err)
+	}
 
 	if len(r.monitored()) == 0 {
 		t.Fatalf("simulate create registered nothing; commands %v", r.sent())
@@ -349,6 +351,8 @@ func TestPathMonitoringSimulateDeleteUndoesSimulateCreate(t *testing.T) {
 
 	t.Cleanup(func() { simulate = saved })
 
-	simUPF(&bess{client: r}).sim(simModeDelete, info)
+	if err := simUPF(&bess{client: r}).sim(simModeDelete, info); err != nil {
+		t.Fatalf("simulate delete: %v", err)
+	}
 	expectMonitored(t, r, "after simulate delete", map[string]int{})
 }

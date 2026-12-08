@@ -528,7 +528,8 @@ func (p *pdr) parseApplicationID(ie *ie.IE, appPFDs map[string]appPFD) error {
 	}
 
 	if appID != apfd.appID {
-		logger.PfcpLog.Fatalln("mismatch in App ID", appID, apfd.appID)
+		return ErrInvalidArgumentWithReason("application ID", appID,
+			fmt.Sprintf("the PFD stored under it carries application ID %q", apfd.appID))
 	}
 
 	for _, flowDesc := range apfd.flowDescs {
