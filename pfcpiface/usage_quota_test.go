@@ -318,6 +318,88 @@ func TestANonZeroQuotaCountsOnlyMeasuredVolume(t *testing.T) {
 	}
 }
 
+// A zero quota is reported for volume, not for time alone. Metering runs on after a report
+// with no traffic, so a URR that measures duration too would otherwise answer each zero
+// quota that stops its rating group with a report of time alone, and the control plane
+// could answer that with another zero quota. A URR that measures only duration has no
+// volume to report.
+func TestAZeroQuotaIsNotReportedForTimeAlone(t *testing.T) {
+	at := func(ms int) time.Time { return testEpoch.Add(time.Duration(ms) * time.Millisecond) }
+
+	u := quotaURR()
+	u.measureDuration = true
+	s := quotaSession(u)
+
+	poll(s, downlink(1), at(500))
+
+	if r := poll(s, downlink(10*mb), at(1000)); len(r) != 1 || r[0].trigger != triggerVOLQU {
+		t.Fatalf("expected the quota to be exhausted, got %+v", r)
+	}
+
+	for i := range 3 {
+		if err := s.UpdateURR(urr{urrID: testURRID, volumeQuota: volumeLimit{hasTotal: true}},
+			urrIEs{volumeQuota: true}, at(1200+2000*i)); err != nil {
+			t.Fatal(err)
+		}
+
+		for ms := 2000 + 2000*i; ms < 4000+2000*i; ms += 1000 {
+			if r := poll(s, volumeCounts{}, at(ms)); len(r) != 0 {
+				t.Fatalf("zero quota %d was reported for time alone: %+v", i+1, r)
+			}
+		}
+	}
+
+	s = quotaSession(urr{urrID: testURRID, measureDuration: true, triggers: urrTriggers{volumeQuota: true}})
+	poll(s, downlink(5), at(500))
+
+	if err := s.UpdateURR(urr{urrID: testURRID, volumeQuota: volumeLimit{hasTotal: true}},
+		urrIEs{volumeQuota: true}, at(5000)); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := poll(s, volumeCounts{}, at(6000)); len(r) != 0 {
+		t.Fatalf("a zero quota without VOLUM was reported: %+v", r)
+	}
+}
+
+// Volume held while VOLUM is off is not usage a report would carry, so a zero quota then
+// sends no report without volume. The held volume is reported once VOLUM is on again.
+func TestAZeroQuotaReportsVolumeHeldWithVOLUMOffOnceVOLUMIsOn(t *testing.T) {
+	s := quotaSession(urr{urrID: testURRID, measureVolume: true, triggers: urrTriggers{volumeQuota: true}})
+	poll(s, downlink(5), testEpoch.Add(time.Second))
+
+	volumeOff := urr{urrID: testURRID, measureDuration: true}
+	if err := s.UpdateURR(volumeOff, urrIEs{measurementMethod: true}, testEpoch.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.UpdateURR(newQuota(0)); err != nil {
+		t.Fatal(err)
+	}
+
+	if changed := s.applyQuotaGates(); len(changed) != 1 || !changed[0].quotaClosed {
+		t.Fatalf("the zero quota did not close the gate: %+v", changed)
+	}
+
+	if r := poll(s, volumeCounts{}, testEpoch.Add(3*time.Second)); len(r) != 0 {
+		t.Fatalf("a zero quota was reported without the volume held while VOLUM is off: %+v", r)
+	}
+
+	volumeOn := urr{urrID: testURRID, measureVolume: true}
+	if err := s.UpdateURR(volumeOn, urrIEs{measurementMethod: true}, testEpoch.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := poll(s, volumeCounts{}, testEpoch.Add(5*time.Second)); len(r) != 1 ||
+		r[0].trigger != triggerVOLQU || r[0].volume.total != 5 {
+		t.Fatalf("the volume held while VOLUM was off was not reported once it was on: %+v", r)
+	}
+
+	if r := poll(s, volumeCounts{}, testEpoch.Add(6*time.Second)); len(r) != 0 {
+		t.Fatalf("the zero quota was reported twice: %+v", r)
+	}
+}
+
 // With only the threshold trigger set, an exhausted quota stops the traffic without a
 // report (clause 5.2.2.2.1).
 func TestAQuotaWithoutItsTriggerStopsTheTrafficSilently(t *testing.T) {

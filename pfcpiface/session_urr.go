@@ -340,16 +340,25 @@ func (u *urr) applyNewLimits(volumeThreshold, timeThreshold, quota bool) {
 	u.checkQuota()
 }
 
+// hasVolumeToReport says whether the URR's next report would carry volume. Volume is the
+// usage a Volume Quota counts. Time is not: metering runs on without traffic, so a quota of
+// zero reported for time alone would answer a control plane that stops a rating group, and
+// it could stop it again with another zero quota.
+func (u *urr) hasVolumeToReport() bool {
+	return u.measureVolume && !u.usage.unreported.isZero()
+}
+
 // checkQuota records an exhausted Volume Quota. A quota of zero is exhausted on arrival;
-// it is reported only if there is usage to report (clause 5.2.2.3.1), so a control plane
+// it is reported only if there is volume to report (clause 5.2.2.3.1), so a control plane
 // that stops a rating group with one is not answered with a report. Usage the datapath
 // counted before the quota arrived may be credited only at a later poll, since an Update
-// URR does not read the counts: it is reported then, once.
+// URR does not read the counts: it is reported then, once. So is volume held while VOLUM
+// was off, once VOLUM is on again.
 func (u *urr) checkQuota() {
 	us := &u.usage
 
 	if us.quotaExhausted {
-		if us.quotaAwaitingUsage && !us.unreported.isZero() {
+		if us.quotaAwaitingUsage && u.hasVolumeToReport() {
 			us.quotaAwaitingUsage, us.quotaReportDue = false, true
 		}
 
@@ -366,7 +375,7 @@ func (u *urr) checkQuota() {
 	}
 
 	us.quotaExhausted = true
-	awaiting := !reached && us.unreported.isZero()
+	awaiting := !reached && !u.hasVolumeToReport()
 	us.quotaAwaitingUsage = u.triggers.volumeQuota && awaiting
 	us.quotaReportDue = u.triggers.volumeQuota && !awaiting
 }
