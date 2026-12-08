@@ -70,8 +70,14 @@ func (s simMode) enable() bool {
 	return s != simModeDisable
 }
 
-func (u *upf) sim(mode simMode, s *SimModeInfo) {
-	logger.PfcpLog.Infoln(simulate.String(), "sessions:", s.MaxSessions)
+// sim creates or deletes s.MaxSessions simulated sessions, as mode says. It
+// returns an error, having sent nothing, if mode is neither.
+func (u *upf) sim(mode simMode, s *SimModeInfo) error {
+	if !mode.create() && !mode.delete() {
+		return ErrUnsupported("simulate mode", mode.String())
+	}
+
+	logger.PfcpLog.Infoln(mode.String(), "sessions:", s.MaxSessions)
 
 	start := time.Now()
 	ueip := s.StartUEIP
@@ -267,12 +273,12 @@ func (u *upf) sim(mode simMode, s *SimModeInfo) {
 
 		if mode.create() {
 			u.SendMsgToUPF(upfMsgTypeAdd, allRules, PacketForwardingRules{})
-		} else if mode.delete() {
-			u.SendMsgToUPF(upfMsgTypeDel, allRules, PacketForwardingRules{})
 		} else {
-			logger.PfcpLog.Fatalln("unsupported method", mode)
+			u.SendMsgToUPF(upfMsgTypeDel, allRules, PacketForwardingRules{})
 		}
 	}
 
 	logger.PfcpLog.Infoln("sessions/s:", float64(s.MaxSessions)/time.Since(start).Seconds())
+
+	return nil
 }

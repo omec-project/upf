@@ -113,7 +113,9 @@ func (p *PFCPIface) setUp() error {
 // which stops the agent.
 func (p *PFCPIface) Run() error {
 	if simulate.enable() {
-		p.upf.sim(simulate, &p.conf.SimInfo)
+		if err := p.upf.sim(simulate, &p.conf.SimInfo); err != nil {
+			return fmt.Errorf("simulating sessions: %w", err)
+		}
 
 		if !simulate.keepGoing() {
 			return nil
