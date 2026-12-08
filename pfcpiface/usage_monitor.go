@@ -265,7 +265,11 @@ func (m *usageMonitor) applyToConn(pConn *PFCPConn, usage map[uint64][]pdrUsage)
 	// it; a session written back after its snapshot would outlive the association.
 	if !pConn.IsShutdown() {
 		for _, s := range pConn.store.GetAllSessions() {
-			if len(s.urrs) == 0 {
+			// A session without URRs has nothing to measure, but a gate a modification
+			// reopened as it removed the last URR is still written again if the
+			// datapath did not confirm it.
+			unconfirmed := slices.ContainsFunc(s.qers, func(q qer) bool { return q.quotaGateUnconfirmed })
+			if len(s.urrs) == 0 && !unconfirmed {
 				continue
 			}
 
@@ -276,6 +280,9 @@ func (m *usageMonitor) applyToConn(pConn *PFCPConn, usage map[uint64][]pdrUsage)
 			}
 
 			reports := s.dueReports(now)
+
+			s.qers = slices.Clone(s.qers)
+			m.applyQuotaGates(pConn, &s)
 
 			if err := pConn.store.PutSession(s); err != nil {
 				logger.PfcpLog.Errorf("failed to put PFCP session to store: %v", err)
@@ -301,6 +308,35 @@ func (m *usageMonitor) applyToConn(pConn *PFCPConn, usage map[uint64][]pdrUsage)
 			m.settle(b, reportUndelivered)
 		}
 	}
+}
+
+// applyQuotaGates writes the QERs whose quota gate changed, one per datapath entry, as a
+// modification does. Under the association's sessionsMu, like every other write of the
+// session's rules. Unless the datapath took every write -- it refused one, an RPC failed,
+// or the writes did not finish in time -- the gates are marked unconfirmed, to be written
+// again at the next poll, or by a modification before it: nothing else would write them,
+// and a gate left open lets the traffic run on past its quota. The session keeps the gate
+// it wants, not the one it had: the datapath may have taken any of the writes, and a
+// grant before the next poll must still reopen a gate it closed. Writing a gate the
+// datapath did take again leaves that gate as it is, and restarts the QER's meter as any
+// rewrite does.
+func (m *usageMonitor) applyQuotaGates(pConn *PFCPConn, s *PFCPSession) {
+	changed := withQERs(nil, s.applyQuotaGates())
+	if len(changed) == 0 {
+		return
+	}
+
+	cause, finished := pConn.upf.SendMsgToUPFWithCompletion(
+		upfMsgTypeMod, PacketForwardingRules{}, PacketForwardingRules{qers: changed})
+	if cause == ie.CauseRequestAccepted && finished {
+		logger.PfcpLog.Infoln("quota gates of session", s.localSEID, "changed:", len(changed), "QER(s)")
+		return
+	}
+
+	logger.PfcpLog.Warnln("the datapath did not take the quota gates of session",
+		s.localSEID, "; they are written again at the next poll")
+
+	s.markQuotaGatesUnconfirmed(changed)
 }
 
 // sendReports sends queued reports until the node shuts down.
