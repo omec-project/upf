@@ -40,7 +40,7 @@ func (u upfMsgType) String() string {
 	}
 }
 
-type datapath interface {
+type Datapath interface {
 	/* Close any pending sessions */
 	Exit()
 	/* setup internal parameters and channel with datapath */

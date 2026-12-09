@@ -144,7 +144,7 @@ func newSessionStatsNode(t *testing.T, stub flowMeasureStub) *PFCPNode {
 		t.Fatal(err)
 	}
 
-	node := &PFCPNode{upf: &upf{enableFlowMeasure: true, datapath: &bess{client: stub}}}
+	node := &PFCPNode{upf: &upf{enableFlowMeasure: true, Datapath: &bess{client: stub}}}
 	node.pConns.Store("smf", &PFCPConn{store: store})
 
 	return node
@@ -235,7 +235,7 @@ func TestSessionStatsEmitsTheDirectionsThatWereRead(t *testing.T) {
 			col := NewPFCPNodeCollector(node)
 			ch := make(chan prometheus.Metric, 64)
 
-			err := node.upf.datapath.(*bess).SessionStats(col, ch)
+			err := node.upf.Datapath.(*bess).SessionStats(col, ch)
 			close(ch)
 
 			for _, module := range tt.failRead {

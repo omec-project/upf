@@ -28,7 +28,7 @@ type PFCPIface struct {
 	conf Conf
 
 	node *PFCPNode
-	fp   datapath
+	fp   Datapath
 	upf  *upf
 
 	httpSrv      *http.Server
@@ -51,7 +51,7 @@ func NewPFCPIface(conf Conf) (*PFCPIface, error) {
 
 // newPFCPIface returns a PFCP agent that programs fp, so tests can run the
 // agent against a fake datapath.
-func newPFCPIface(conf Conf, fp datapath) (*PFCPIface, error) {
+func newPFCPIface(conf Conf, fp Datapath) (*PFCPIface, error) {
 	pfcpIface := &PFCPIface{
 		conf: conf,
 		fp:   fp,

@@ -34,7 +34,7 @@ func twoQerConn(t *testing.T) (*PFCPConn, *recordingDP, uint64) {
 
 	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress,
@@ -124,7 +124,7 @@ func TestAnUpdateOfBothQersIsStillWrittenWhereTheSessionHoldsThem(t *testing.T) 
 func TestACreateThenUpdateOfOneQerIsWrittenOnce(t *testing.T) {
 	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),

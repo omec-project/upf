@@ -137,7 +137,7 @@ func TestAnEstablishmentInFlightWhenTeardownStartsIsReclaimed(t *testing.T) {
 	counter := &countingMetrics{}
 	pConn.InstrumentPFCP = counter
 	dp := newGatedDP(upfMsgTypeAdd)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	var handlerErr error
 
@@ -177,7 +177,7 @@ func TestADeletionRacingTeardownCountsTheSessionOutOnce(t *testing.T) {
 	localSEID := establishAllocatingSession(t, pConn, testRemoteSEID)
 
 	dp := newGatedDP(upfMsgTypeDel)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	var handlerErr error
 
@@ -231,7 +231,7 @@ func TestASessionMessageAfterTeardownBeganChangesNothing(t *testing.T) {
 	localSEID := establishAllocatingSession(t, pConn, remoteSEID)
 
 	dp := newGatedDP(upfMsgTypeClear) // never gates: nothing here sends a clear
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 	pConn.isShutdown.Store(true)
 
 	assertReleasing := func(what string, err error) {
@@ -364,7 +364,7 @@ func TestAModificationSendsItsEndMarkersOutsideTheLock(t *testing.T) {
 	pConn.upf.enableEndMarker = true
 
 	dp := &endMarkerDP{conn: pConn}
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	modifySession(t, pConn, localSEID, ie.NewUpdateFAR(
 		ie.NewFARID(downlinkFARID),

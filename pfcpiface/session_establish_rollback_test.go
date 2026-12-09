@@ -62,7 +62,7 @@ func establishRollbackConn(t *testing.T, dp *addRefusingDP) (*PFCPConn, *IPPool,
 	}
 
 	pConn := establishingConn(t, pool)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	counter := &countingMetrics{}
 	pConn.InstrumentPFCP = counter

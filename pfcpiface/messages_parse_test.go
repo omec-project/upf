@@ -67,7 +67,7 @@ func TestHandlePFCPMsg_TruncatedAssociationRequest_NoPanic(t *testing.T) {
 	p := &PFCPConn{
 		Conn: l,
 		upf: &upf{
-			datapath: &fakeDP{},
+			Datapath: &fakeDP{},
 		},
 	}
 

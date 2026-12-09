@@ -43,7 +43,7 @@ func (d *countingDP) SendMsgToUPF(upfMsgType, PacketForwardingRules, PacketForwa
 // session's rules.
 func TestSimRejectsAModeThatNeitherCreatesNorDeletes(t *testing.T) {
 	dp := &countingDP{}
-	u := &upf{datapath: dp, accessIP: net.ParseIP("192.168.0.1"), coreIP: net.ParseIP("10.0.10.1")}
+	u := &upf{Datapath: dp, accessIP: net.ParseIP("192.168.0.1"), coreIP: net.ParseIP("10.0.10.1")}
 	info := &SimModeInfo{
 		MaxSessions: 1,
 		StartUEIP:   net.ParseIP("16.0.0.1"),

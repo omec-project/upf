@@ -98,7 +98,7 @@ func usageMonitorFor(node *PFCPNode) *usageMonitor {
 		return nil
 	}
 
-	reader, ok := upf.datapath.(usageReader)
+	reader, ok := upf.Datapath.(usageReader)
 	if !ok {
 		// URRs are then ignored, as they are with usage reporting off: accepting them
 		// would tell the control plane its usage is being measured.

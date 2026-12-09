@@ -56,7 +56,7 @@ type upf struct {
 	readTimeout       time.Duration
 	fteidGenerator    *FTEIDGenerator
 
-	datapath
+	Datapath
 	maxReqRetries uint8
 	respTimeout   time.Duration
 	enableHBTimer bool
@@ -181,7 +181,7 @@ func resolveNodeID(ctx context.Context, nodeID string) (string, error) {
 	return "", fmt.Errorf("resolving node ID %s: %w", nodeID, err)
 }
 
-func NewUPF(conf *Conf, fp datapath) (*upf, error) {
+func NewUPF(conf *Conf, fp Datapath) (*upf, error) {
 	var err error
 
 	// LoadConfigFile has already migrated a configuration read from disk; one built in
@@ -214,7 +214,7 @@ func NewUPF(conf *Conf, fp datapath) (*upf, error) {
 		accessIface:       conf.AccessIface.IfName,
 		coreIface:         conf.CoreIface.IfName,
 		nodeID:            nodeID,
-		datapath:          fp,
+		Datapath:          fp,
 		dnn:               conf.CPIface.Dnn,
 		peers:             conf.CPIface.Peers,
 		reportNotifyChan:  make(chan uint64, 1024),

@@ -335,7 +335,7 @@ func TestPathMonitoringSimulateDeleteUndoesSimulateCreate(t *testing.T) {
 	simUPF := func(b *bess) *upf {
 		b.readQciQosMap(&Conf{}) // the simulator's sessions carry QERs
 
-		return &upf{datapath: b, accessIP: net.ParseIP("192.168.0.1"), coreIP: net.ParseIP("10.0.10.1")}
+		return &upf{Datapath: b, accessIP: net.ParseIP("192.168.0.1"), coreIP: net.ParseIP("10.0.10.1")}
 	}
 
 	if err := simUPF(creating).sim(simModeCreate, info); err != nil {

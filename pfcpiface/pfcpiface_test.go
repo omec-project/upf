@@ -62,8 +62,8 @@ func TestNewPFCPIfaceUsesGivenDatapath(t *testing.T) {
 		t.Errorf("agent datapath is %T, want the fake", p.fp)
 	}
 
-	if p.upf.datapath != dp {
-		t.Errorf("upf datapath is %T, want the fake", p.upf.datapath)
+	if p.upf.Datapath != dp {
+		t.Errorf("upf datapath is %T, want the fake", p.upf.Datapath)
 	}
 
 	if !dp.setUp {
@@ -249,7 +249,7 @@ func freePort(t *testing.T) string {
 
 // runnableAgent returns an agent on dp that Run can start: PFCP on the
 // loopback and HTTP on port.
-func runnableAgent(t *testing.T, port string, dp datapath) *PFCPIface {
+func runnableAgent(t *testing.T, port string, dp Datapath) *PFCPIface {
 	t.Helper()
 
 	conf := loopbackConf(t)

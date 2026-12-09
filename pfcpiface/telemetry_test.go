@@ -112,7 +112,7 @@ func Test_setupProm(t *testing.T) {
 // A datapath without the metric readers reports no metrics, rather than
 // failing to collect.
 func TestCollectorsWithoutMetricReaders(t *testing.T) {
-	u := &upf{enableFlowMeasure: true, enableGtpuMonitor: true, datapath: &fakeDP{}}
+	u := &upf{enableFlowMeasure: true, enableGtpuMonitor: true, Datapath: &fakeDP{}}
 	node := &PFCPNode{upf: u}
 
 	for name, c := range map[string]prometheus.Collector{
@@ -134,7 +134,7 @@ func TestCollectorsWithoutMetricReaders(t *testing.T) {
 func TestPfcpNodeCollectorUnregisters(t *testing.T) {
 	for _, flowMeasure := range []bool{false, true} {
 		dp := &statsDP{}
-		node := &PFCPNode{upf: &upf{enableFlowMeasure: flowMeasure, datapath: dp}}
+		node := &PFCPNode{upf: &upf{enableFlowMeasure: flowMeasure, Datapath: dp}}
 		nc := NewPFCPNodeCollector(node)
 
 		reg := prometheus.NewRegistry()

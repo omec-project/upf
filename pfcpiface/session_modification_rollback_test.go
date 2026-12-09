@@ -68,7 +68,7 @@ func rollbackConn(t *testing.T) (*PFCPConn, *recordingDP, uint64) {
 
 	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
@@ -346,7 +346,7 @@ func TestARollbackLeavesAnUpdatedRuleTheWriteDidNotMove(t *testing.T) {
 func TestARollbackRemovesAQerTheWriteMovedBetweenTables(t *testing.T) {
 	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress,
@@ -414,7 +414,7 @@ func TestARollbackLeavesADuplicateTheMarkingRewrote(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dp := &recordingDP{}
 			pConn := establishingConn(t, nil)
-			pConn.upf.datapath = dp
+			pConn.upf.Datapath = dp
 
 			localSEID := establishStaticSession(t, pConn,
 				corePDR(downlinkPDRID, firstUEAddress, qerIDs...),
@@ -571,7 +571,7 @@ func TestARollbackRemovesARuleTheMessageCreatedAndThenMoved(t *testing.T) {
 func TestARollbackRemovesAQerTheMessageCreatedAndThenMoved(t *testing.T) {
 	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),
