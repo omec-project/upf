@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 
 	"github.com/omec-project/upf-epc/logger"
+	"github.com/wmnsk/go-pfcp/ie"
 )
 
 // CreateFAR appends far to existing list of FARs in the session.
@@ -106,7 +107,8 @@ func calculateIPv4Checksum(header []byte) uint16 {
 	return ^uint16(sum)
 }
 
-// UpdateFAR updates existing far in the session.
+// UpdateFAR updates existing far in the session. An update of a FAR the session does not
+// hold is a ruleNotFound.
 func (s *PFCPSession) UpdateFAR(f *far, endMarkerList *[][]byte) error {
 	for idx, v := range s.fars {
 		if v.farID == f.farID {
@@ -120,10 +122,11 @@ func (s *PFCPSession) UpdateFAR(f *far, endMarkerList *[][]byte) error {
 		}
 	}
 
-	return ErrNotFound("FAR")
+	return &ruleNotFound{ruleType: ie.RuleIDTypeFAR, ruleID: f.farID}
 }
 
-// RemoveFAR removes far from existing list of FARs in the session.
+// RemoveFAR removes far from existing list of FARs in the session. A removal of a FAR the
+// session does not hold is a ruleNotFound.
 func (s *PFCPSession) RemoveFAR(id uint32) (*far, error) {
 	for idx, v := range s.fars {
 		if v.farID == id {
@@ -132,5 +135,5 @@ func (s *PFCPSession) RemoveFAR(id uint32) (*far, error) {
 		}
 	}
 
-	return nil, ErrNotFound("FAR")
+	return nil, &ruleNotFound{ruleType: ie.RuleIDTypeFAR, ruleID: id}
 }

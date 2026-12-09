@@ -11,8 +11,8 @@ import (
 )
 
 // A Session Modification Request is written to the datapath in the middle of the
-// handler, and the handler can still refuse the message after that -- a Remove naming a
-// rule the session does not hold, or a deletion batch the datapath rejects. The control
+// handler, and the handler can still refuse the message after that: the datapath can
+// reject the write itself, or the deletion batch that follows it. The control
 // plane is then told the session is unchanged, so the datapath has to be put back to
 // what it held before the message.
 
@@ -24,8 +24,9 @@ type dpCall struct {
 	updated PacketForwardingRules
 }
 
-// recordingDP records every write and can refuse one of them. The rollback's own writes
-// are accepted, so what a test reads back is the rollback the handler asked for. With
+// recordingDP records every write and can refuse one of them: the next, or the next
+// deletion. The rollback's own writes are accepted, so what a test reads back is the
+// rollback the handler asked for. With
 // unfinished set every write it accepts is answered as not finished, and with
 // unfinishedNextWrite only the next one -- which is how bess answers a batch that ran out
 // of time or whose RPCs failed.
@@ -34,6 +35,7 @@ type recordingDP struct {
 
 	calls               []dpCall
 	refuseNextWrite     bool
+	refuseNextDelete    bool
 	unfinished          bool
 	unfinishedNextWrite bool
 }
@@ -50,6 +52,11 @@ func (d *recordingDP) SendMsgToUPFWithCompletion(
 
 	if d.refuseNextWrite {
 		d.refuseNextWrite = false
+		return ie.CauseRequestRejected, true
+	}
+
+	if d.refuseNextDelete && method == upfMsgTypeDel {
+		d.refuseNextDelete = false
 		return ie.CauseRequestRejected, true
 	}
 
@@ -84,17 +91,32 @@ func dropTheDownlinkFAR() *ie.IE {
 	return ie.NewUpdateFAR(ie.NewFARID(downlinkFARID), ie.NewApplyAction(ActionDrop))
 }
 
+// removeTheDownlinkPDR is a Remove of a rule the session holds, so the handler writes the
+// message and then sends the deletion batch -- which a test can have the datapath refuse.
+func removeTheDownlinkPDR() *ie.IE {
+	return ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID))
+}
+
 // assertRolledBack checks the two writes a rollback is: the rules the session had are
-// written again, and the rules this message created are removed.
+// written again, and the rules this message created are removed. They follow the message's
+// own write, and the deletion batch when it was that batch the datapath refused.
 func assertRolledBack(t *testing.T, dp *recordingDP, wantCreated PacketForwardingRules) {
 	t.Helper()
 
-	if len(dp.calls) != 3 {
-		t.Fatalf("the modification made %d datapath calls, expected 3 -- its own write, "+
-			"the removal and the restore: %v", len(dp.calls), dp.calls)
+	switch len(dp.calls) {
+	case 3:
+	case 4:
+		if dp.calls[1].method != upfMsgTypeDel {
+			t.Fatalf("the call after the modification's write is a %v, expected its deletion batch",
+				dp.calls[1].method)
+		}
+	default:
+		t.Fatalf("the modification made %d datapath calls, expected its own write, the "+
+			"deletion batch if it was that the datapath refused, the removal and the restore: %v",
+			len(dp.calls), dp.calls)
 	}
 
-	remove := dp.calls[1]
+	remove := dp.calls[len(dp.calls)-2]
 	if remove.method != upfMsgTypeDel {
 		t.Fatalf("the first rollback call is a %v, expected a %v", remove.method, upfMsgTypeDel)
 	}
@@ -120,7 +142,7 @@ func assertRolledBack(t *testing.T, dp *recordingDP, wantCreated PacketForwardin
 		}
 	}
 
-	restore := dp.calls[2]
+	restore := dp.calls[len(dp.calls)-1]
 	if restore.method != upfMsgTypeMod {
 		t.Fatalf("the second rollback call is a %v, expected a %v", restore.method, upfMsgTypeMod)
 	}
@@ -150,17 +172,46 @@ func TestAModificationTheDatapathRefusedIsRolledBack(t *testing.T) {
 	assertRolledBack(t, dp, PacketForwardingRules{})
 }
 
-// TestAModificationRefusedAfterItsWriteIsRolledBack covers the refusals the datapath
-// never sees: the write was accepted, and a Remove after it names a FAR the session does
-// not hold. Without the rollback the datapath keeps the dropping FAR while the control
-// plane is told the modification did not happen.
+// TestAModificationRefusedAfterItsWriteIsRolledBack covers a refusal after the write was
+// accepted: the deletion batch that follows it is rejected. Without the rollback the
+// datapath keeps the dropping FAR while the control plane is told the modification did
+// not happen.
 func TestAModificationRefusedAfterItsWriteIsRolledBack(t *testing.T) {
 	pConn, dp, localSEID := rollbackConn(t)
+	dp.refuseNextDelete = true
 
-	refuseModification(t, pConn, localSEID, errNotFound,
-		dropTheDownlinkFAR(), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
+		dropTheDownlinkFAR(), removeTheDownlinkPDR())
 
 	assertRolledBack(t, dp, PacketForwardingRules{})
+}
+
+// TestARemovalOfAnUnknownRuleLeavesTheDatapathAlone: a Remove naming a rule the session
+// does not hold is refused before the write (TS 29.244 clause 6.3.3.3), so the update the
+// same message carries never reaches the datapath and there is nothing to roll back.
+func TestARemovalOfAnUnknownRuleLeavesTheDatapathAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		removals []*ie.IE
+	}{
+		{"unknown PDR", []*ie.IE{ie.NewRemovePDR(ie.NewPDRID(secondPDRID))}},
+		{"unknown FAR", []*ie.IE{ie.NewRemoveFAR(ie.NewFARID(unknownFARID))}},
+		{"unknown QER", []*ie.IE{ie.NewRemoveQER(ie.NewQERID(applicationQERID))}},
+		// The second Remove names the rule the first has already taken out.
+		{"PDR removed twice", []*ie.IE{removeTheDownlinkPDR(), removeTheDownlinkPDR()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pConn, dp, localSEID := rollbackConn(t)
+
+			refuseModification(t, pConn, localSEID, errNotFound,
+				append([]*ie.IE{dropTheDownlinkFAR()}, tc.removals...)...)
+
+			if len(dp.calls) != 0 {
+				t.Fatalf("a modification refused for an unknown Remove made %d datapath calls, "+
+					"expected none: %v", len(dp.calls), dp.calls)
+			}
+		})
+	}
 }
 
 // TestARolledBackModificationRemovesOnlyWhatItCreated is the other half. A rule the

@@ -5,6 +5,7 @@ package pfcpiface
 
 import (
 	"github.com/omec-project/upf-epc/logger"
+	"github.com/wmnsk/go-pfcp/ie"
 )
 
 type QosLevel uint8
@@ -20,7 +21,8 @@ func (s *PFCPSession) CreateQER(q qer) {
 }
 
 // UpdateQER applies an Update QER to the QER of its ID in the session, and returns the
-// QER the session now holds. The fields the update leaves out keep their values.
+// QER the session now holds. The fields the update leaves out keep their values. An
+// update of a QER the session does not hold is a ruleNotFound.
 func (s *PFCPSession) UpdateQER(u qerUpdate) (qer, error) {
 	for idx, v := range s.qers {
 		if v.qerID == u.values.qerID {
@@ -29,7 +31,7 @@ func (s *PFCPSession) UpdateQER(u qerUpdate) (qer, error) {
 		}
 	}
 
-	return qer{}, ErrNotFound("QER")
+	return qer{}, &ruleNotFound{ruleType: ie.RuleIDTypeQER, ruleID: u.values.qerID}
 }
 
 // Int version of code present at https://github.com/juliangruber/go-intersect
@@ -162,7 +164,8 @@ func (s *PFCPSession) MarkSessionQer(qers []qer) {
 	}
 }
 
-// RemoveQER removes qer from existing list of QERs in the session.
+// RemoveQER removes qer from existing list of QERs in the session. A removal of a QER the
+// session does not hold is a ruleNotFound.
 func (s *PFCPSession) RemoveQER(id uint32) (*qer, error) {
 	for idx, v := range s.qers {
 		if v.qerID == id {
@@ -171,5 +174,5 @@ func (s *PFCPSession) RemoveQER(id uint32) (*qer, error) {
 		}
 	}
 
-	return nil, ErrNotFound("QER")
+	return nil, &ruleNotFound{ruleType: ie.RuleIDTypeQER, ruleID: id}
 }

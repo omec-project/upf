@@ -41,7 +41,8 @@ func (s *PFCPSession) CreatePDR(p pdr) {
 	s.pdrs = append(s.pdrs, p)
 }
 
-// UpdatePDR updates existing pdr in the session.
+// UpdatePDR updates existing pdr in the session. An update of a PDR the session does not
+// hold is a ruleNotFound.
 func (s *PFCPSession) UpdatePDR(p pdr) error {
 	for idx, v := range s.pdrs {
 		if v.pdrID == p.pdrID {
@@ -55,10 +56,11 @@ func (s *PFCPSession) UpdatePDR(p pdr) error {
 		}
 	}
 
-	return ErrNotFound("PDR")
+	return &ruleNotFound{ruleType: ie.RuleIDTypePDR, ruleID: p.pdrID}
 }
 
-// RemovePDR removes pdr from existing list of PDRs in the session.
+// RemovePDR removes pdr from existing list of PDRs in the session. A removal of a PDR the
+// session does not hold is a ruleNotFound.
 func (s *PFCPSession) RemovePDR(id uint32) (*pdr, error) {
 	for idx, v := range s.pdrs {
 		if v.pdrID == id {
@@ -67,5 +69,5 @@ func (s *PFCPSession) RemovePDR(id uint32) (*pdr, error) {
 		}
 	}
 
-	return nil, ErrNotFound("PDR")
+	return nil, &ruleNotFound{ruleType: ie.RuleIDTypePDR, ruleID: id}
 }

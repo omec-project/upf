@@ -88,9 +88,10 @@ func establishStaticSession(t *testing.T, pConn *PFCPConn, rules ...*ie.IE) uint
 // The error alone does not say where the refusal came from: the session lookup's wraps
 // the same errNotFound a Remove of an absent rule does. What separates them is the
 // response -- the lookup answers "Session context not found" under SEID 0, every return
-// after it the cause refusalCause gives its error under the session's SEID: "Request
-// rejected", or "Mandatory IE missing" or "Mandatory IE incorrect" for a rule an IE of
-// which is missing or malformed. Both are asserted, because a test whose fixture stopped
+// after it the cause refusalCause gives its error under the session's SEID: "Rule
+// creation/modification Failure" for a rule the session does not hold, "Mandatory IE
+// missing" or "Mandatory IE incorrect" for a rule an IE of which is missing or malformed,
+// "Request rejected" otherwise. Both are asserted, because a test whose fixture stopped
 // reaching the loops would otherwise find the store unchanged for the wrong reason and
 // pass.
 func refuseModification(t *testing.T, pConn *PFCPConn, localSEID uint64, at error, ies ...*ie.IE) {
@@ -226,18 +227,19 @@ func TestARefusedModificationDoesNotApplyTheUpdatesItParsed(t *testing.T) {
 
 // TestARefusedModificationDoesNotRemoveTheRulesItParsed covers the removal loops, which
 // splice the session's slice rather than assigning into it. Two PDRs are needed for the
-// splice to move anything: removing the only one leaves the array untouched.
+// splice to move anything: removing the only one leaves the array untouched. The refusal
+// has to come after the loops have run, so it is the datapath's rejection of the deletion
+// batch they build.
 func TestARefusedModificationDoesNotRemoveTheRulesItParsed(t *testing.T) {
 	pConn := establishingConn(t, nil)
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress),
 		corePDR(secondPDRID, secondUEAddress), downlinkFAR())
 
-	refuseModification(t, pConn, localSEID, errNotFound,
-		ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID)),
-		// A FAR the session does not hold, which the handler refuses.
-		ie.NewRemoveFAR(ie.NewFARID(unknownFARID)),
-	)
+	pConn.upf.datapath = &recordingDP{refuseNextDelete: true}
+
+	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
+		ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID)))
 
 	session := storedSession(t, pConn, localSEID)
 
@@ -293,5 +295,159 @@ func TestARefusedModificationDoesNotReorderAStoredQERList(t *testing.T) {
 		t.Fatalf("the stored QER has an uplink MBR of %d, expected %d; the refused "+
 			"modification was applied to the session the UPF says it did not change",
 			session.qers[0].ulMbr, lowerMBR)
+	}
+}
+
+// refuseUnknownRule sends a modification that names a rule the session does not hold, and
+// asserts the refusal TS 29.244 clause 6.3.3.3 asks for: "Rule creation/modification
+// Failure", with that rule as the Failed Rule ID (Table 7.5.5.1-1).
+func refuseUnknownRule(t *testing.T, pConn *PFCPConn, localSEID uint64, ruleType uint8, ruleID uint32,
+	ies ...*ie.IE,
+) {
+	t.Helper()
+
+	rsp, err := pConn.handleSessionModificationRequest(
+		message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, ies...))
+	if !errors.Is(err, errNotFound) {
+		t.Fatalf("the modification was answered with %v, expected a refusal of the unknown rule", err)
+	}
+
+	smres, ok := rsp.(*message.SessionModificationResponse)
+	if !ok {
+		t.Fatalf("expected a Session Modification Response, got %T", rsp)
+	}
+
+	if smres.SEID() != testRemoteSEID {
+		t.Fatalf("the rejection carries SEID %#x, expected %#x", smres.SEID(), uint64(testRemoteSEID))
+	}
+
+	if smres.Cause == nil {
+		t.Fatal("the rejection carries no Cause IE")
+	}
+
+	if cause, err := smres.Cause.Cause(); err != nil || cause != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("the modification was refused with cause %d (%v), expected %d",
+			cause, err, ie.CauseRuleCreationModificationFailure)
+	}
+
+	if smres.FailedRuleID == nil {
+		t.Fatal("the rejection carries no Failed Rule ID")
+	}
+
+	if typ, err := smres.FailedRuleID.RuleIDType(); err != nil || typ != ruleType {
+		t.Fatalf("the Failed Rule ID has type %d (%v), expected %d", typ, err, ruleType)
+	}
+
+	if id, err := smres.FailedRuleID.FailedRuleID(); err != nil || id != ruleID {
+		t.Fatalf("the Failed Rule ID is %d (%v), expected %d", id, err, ruleID)
+	}
+}
+
+// TestAModificationOfAnUnknownRuleIsRefused: an Update or Remove naming a PDR, FAR, QER or
+// URR the session does not hold refuses the whole message (TS 29.244 clause 6.3.3.3),
+// rather than skipping the IE and accepting the rest. The PDR the same message creates
+// first is not kept.
+func TestAModificationOfAnUnknownRuleIsRefused(t *testing.T) {
+	const (
+		unknownPDRID = downlinkPDRID + 40
+		unknownQERID = applicationQERID + 40
+		unknownURRID = testURRID + 40
+	)
+
+	for _, tc := range []struct {
+		name     string
+		ruleType uint8
+		ruleID   uint32
+		named    *ie.IE
+	}{
+		{"Update unknown PDR", ie.RuleIDTypePDR, unknownPDRID, ie.NewUpdatePDR(
+			ie.NewPDRID(unknownPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceCore),
+				ie.NewUEIPAddress(0x2, thirdUEAddress, "", 0, 0),
+			),
+			ie.NewFARID(downlinkFARID),
+		)},
+		{
+			"Update unknown FAR", ie.RuleIDTypeFAR, unknownFARID,
+			ie.NewUpdateFAR(ie.NewFARID(unknownFARID), ie.NewApplyAction(ActionDrop)),
+		},
+		{
+			"Update unknown QER", ie.RuleIDTypeQER, unknownQERID,
+			ie.NewUpdateQER(ie.NewQERID(unknownQERID), ie.NewMBR(higherMBR, higherMBR)),
+		},
+		{
+			"Update unknown URR", ie.RuleIDTypeURR, unknownURRID,
+			ie.NewUpdateURR(ie.NewURRID(unknownURRID), ie.NewVolumeThreshold(volumeTOVOL, 5000, 0, 0)),
+		},
+		{"Remove unknown PDR", ie.RuleIDTypePDR, unknownPDRID, ie.NewRemovePDR(ie.NewPDRID(unknownPDRID))},
+		{"Remove unknown FAR", ie.RuleIDTypeFAR, unknownFARID, ie.NewRemoveFAR(ie.NewFARID(unknownFARID))},
+		{"Remove unknown QER", ie.RuleIDTypeQER, unknownQERID, ie.NewRemoveQER(ie.NewQERID(unknownQERID))},
+		{"Remove unknown URR", ie.RuleIDTypeURR, unknownURRID, ie.NewRemoveURR(ie.NewURRID(unknownURRID))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pConn := reportingConn(t)
+			localSEID := establishStaticSession(t, pConn,
+				corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),
+				downlinkFAR(),
+				ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+				volumeURR(testURRID),
+			)
+
+			refuseUnknownRule(t, pConn, localSEID, tc.ruleType, tc.ruleID,
+				corePDR(secondPDRID, secondUEAddress), tc.named)
+
+			if pdrs := storedSession(t, pConn, localSEID).pdrs; len(pdrs) != 1 || pdrs[0].pdrID != downlinkPDRID {
+				t.Fatalf("the session holds PDRs %v after a refused modification, expected only PDR %d",
+					pdrs, downlinkPDRID)
+			}
+		})
+	}
+}
+
+// TestTheRulesOfAModificationWithoutCPFSEIDKeepTheSessionsFSEIDIP: a modification that
+// carries no CP F-SEID records the rules it creates and updates with the CP F-SEID IP the
+// session already has, not with 0.
+func TestTheRulesOfAModificationWithoutCPFSEIDKeepTheSessionsFSEIDIP(t *testing.T) {
+	pConn := establishingConn(t, nil)
+	localSEID := establishStaticSession(t, pConn,
+		corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
+
+	modifySession(t, pConn, localSEID,
+		corePDR(secondPDRID, secondUEAddress, ie.NewQERID(applicationQERID)),
+		ie.NewCreateFAR(
+			ie.NewFARID(secondFARID),
+			ie.NewApplyAction(ActionForward),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCore)),
+		),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewUpdateFAR(ie.NewFARID(downlinkFARID), ie.NewApplyAction(ActionDrop)),
+	)
+
+	want := ip2int(net.ParseIP("127.0.0.1"))
+	session := storedSession(t, pConn, localSEID)
+
+	for _, p := range session.pdrs {
+		if p.fseidIP != want {
+			t.Errorf("PDR %d has F-SEID IP %v, expected %v", p.pdrID, int2ip(p.fseidIP), int2ip(want))
+		}
+	}
+
+	for _, f := range session.fars {
+		if f.fseidIP != want {
+			t.Errorf("FAR %d has F-SEID IP %v, expected %v", f.farID, int2ip(f.fseidIP), int2ip(want))
+		}
+	}
+
+	for _, q := range session.qers {
+		if q.fseidIP != want {
+			t.Errorf("QER %d has F-SEID IP %v, expected %v", q.qerID, int2ip(q.fseidIP), int2ip(want))
+		}
+	}
+
+	if len(session.pdrs) != 2 || len(session.fars) != 2 || len(session.qers) != 1 {
+		t.Fatalf("the session holds %d PDRs, %d FARs and %d QERs, expected 2, 2 and 1",
+			len(session.pdrs), len(session.fars), len(session.qers))
 	}
 }
