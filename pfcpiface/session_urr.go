@@ -6,6 +6,8 @@ package pfcpiface
 import (
 	"slices"
 	"time"
+
+	"github.com/wmnsk/go-pfcp/ie"
 )
 
 // urrUsage is what this UPF has measured for a URR, and when.
@@ -110,11 +112,12 @@ func (s *PFCPSession) CreateURR(u urr, now time.Time) {
 	s.urrs = append(s.urrs, u)
 }
 
-// UpdateURR changes the IEs an Update URR carried and keeps the rest (clause 7.5.4.4).
+// UpdateURR changes the IEs an Update URR carried and keeps the rest (clause 7.5.4.4). An
+// update of a URR the session does not hold is a ruleNotFound.
 func (s *PFCPSession) UpdateURR(u urr, has urrIEs, now time.Time) error {
 	held := s.findURR(u.urrID)
 	if held == nil {
-		return ErrNotFoundWithParam("URR", "id", u.urrID)
+		return &ruleNotFound{ruleType: ie.RuleIDTypeURR, ruleID: u.urrID}
 	}
 
 	if has.measurementMethod {
@@ -156,7 +159,8 @@ func (s *PFCPSession) UpdateURR(u urr, has urrIEs, now time.Time) error {
 	return nil
 }
 
-// RemoveURR removes the URR and returns it as it was.
+// RemoveURR removes the URR and returns it as it was. A removal of a URR the session does
+// not hold is a ruleNotFound.
 func (s *PFCPSession) RemoveURR(id uint32) (urr, error) {
 	for i, u := range s.urrs {
 		if u.urrID == id {
@@ -165,7 +169,7 @@ func (s *PFCPSession) RemoveURR(id uint32) (urr, error) {
 		}
 	}
 
-	return urr{}, ErrNotFoundWithParam("URR", "id", id)
+	return urr{}, &ruleNotFound{ruleType: ie.RuleIDTypeURR, ruleID: id}
 }
 
 func (s *PFCPSession) findURR(id uint32) *urr {

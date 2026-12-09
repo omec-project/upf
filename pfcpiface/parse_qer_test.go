@@ -402,3 +402,27 @@ func TestAnUpdateQERRaisingTheMBRKeepsClosedGatesClosed(t *testing.T) {
 func openGates() *ie.IE {
 	return ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen)
 }
+
+// A modification that updates a QER the session does not hold is refused (TS 29.244
+// clause 6.3.3.3) with "Rule creation/modification Failure" naming the QER as the Failed
+// Rule ID (Table 7.5.5.1-1), and the session is left as it was: the update of the QER it
+// does hold, earlier in the same message, is not kept.
+func TestAnUpdateOfAnUnknownQERIsRefused(t *testing.T) {
+	const unknownQERID = applicationQERID + 40
+
+	pConn := establishingConn(t, nil)
+	localSEID := establishStaticSession(t, pConn,
+		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),
+		downlinkFAR(),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+	)
+
+	refuseUnknownRule(t, pConn, localSEID, ie.RuleIDTypeQER, unknownQERID,
+		ie.NewUpdateQER(ie.NewQERID(applicationQERID), ie.NewMBR(higherMBR, higherMBR)),
+		ie.NewUpdateQER(ie.NewQERID(unknownQERID), ie.NewMBR(higherMBR, higherMBR)))
+
+	if q := storedSession(t, pConn, localSEID).qers[0]; q.ulMbr != lowerMBR || q.dlMbr != lowerMBR {
+		t.Fatalf("the stored QER's MBR is %d/%d after a refused modification, expected %d",
+			q.ulMbr, q.dlMbr, lowerMBR)
+	}
+}

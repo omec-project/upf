@@ -380,12 +380,14 @@ func TestARefusedModificationKeepsTheAddressTheSessionHeld(t *testing.T) {
 func TestARolledBackModificationReleasesTheAddressItReserved(t *testing.T) {
 	pConn, pools, dp, localSEID := perDNNConn(t)
 
-	refuseModification(t, pConn, localSEID, errNotFound,
-		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+	dp.refuseNextDelete = true
 
-	if len(dp.calls) != 3 {
-		t.Fatalf("the modification made %d datapath calls, expected its write and the two of "+
-			"the rollback", len(dp.calls))
+	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
+		choosingPDR(secondPDRID, dnnInternet), removeTheDownlinkPDR())
+
+	if len(dp.calls) != 4 {
+		t.Fatalf("the modification made %d datapath calls, expected its write, the refused "+
+			"deletion batch and the two of the rollback", len(dp.calls))
 	}
 
 	if pools.Holds(localSEID) {
@@ -401,8 +403,10 @@ func TestAnUnconfirmedRollbackKeepsTheAddressItReserved(t *testing.T) {
 	pConn, pools, dp, localSEID := perDNNConn(t)
 	dp.unfinished = true
 
-	refuseModification(t, pConn, localSEID, errNotFound,
-		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+	dp.refuseNextDelete = true
+
+	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
+		choosingPDR(secondPDRID, dnnInternet), removeTheDownlinkPDR())
 
 	if !pools.For(dnnInternet).Holds(localSEID) {
 		t.Fatal("the session gave back an address a rule the rollback may not have removed still matches")
@@ -418,8 +422,10 @@ func unconfirmedRollbackConn(t *testing.T) (*PFCPConn, *IPPools, *recordingDP, u
 	pConn, pools, dp, localSEID := perDNNConn(t)
 	dp.unfinished = true
 
-	refuseModification(t, pConn, localSEID, errNotFound,
-		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+	dp.refuseNextDelete = true
+
+	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
+		choosingPDR(secondPDRID, dnnInternet), removeTheDownlinkPDR())
 
 	dp.unfinished = false
 	dp.calls = nil
@@ -499,12 +505,14 @@ func TestARollbackAfterAnUnfinishedWriteKeepsTheAddressItReserved(t *testing.T) 
 	pConn, pools, dp, localSEID := perDNNConn(t)
 	dp.unfinishedNextWrite = true
 
-	refuseModification(t, pConn, localSEID, errNotFound,
-		choosingPDR(secondPDRID, dnnInternet), ie.NewRemoveFAR(ie.NewFARID(unknownFARID)))
+	dp.refuseNextDelete = true
 
-	if len(dp.calls) != 3 {
-		t.Fatalf("the modification made %d datapath calls, expected its write and the two of "+
-			"the rollback", len(dp.calls))
+	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
+		choosingPDR(secondPDRID, dnnInternet), removeTheDownlinkPDR())
+
+	if len(dp.calls) != 4 {
+		t.Fatalf("the modification made %d datapath calls, expected its write, the refused "+
+			"deletion batch and the two of the rollback", len(dp.calls))
 	}
 
 	if !pools.For(dnnInternet).Holds(localSEID) {

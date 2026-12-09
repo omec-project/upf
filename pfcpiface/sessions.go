@@ -22,7 +22,12 @@ type PacketForwardingRules struct {
 type PFCPSession struct {
 	localSEID  uint64
 	remoteSEID uint64
-	metrics    *metrics.Session
+	// remoteIP is the IPv4 address of the CP F-SEID, as the establishment or the last
+	// modification that carried one gave it. A modification without a CP F-SEID keeps it,
+	// so the rules that modification creates or updates are recorded with it rather than
+	// with 0.
+	remoteIP uint32
+	metrics  *metrics.Session
 	PacketForwardingRules
 	// unconfirmed holds rules a refused modification wrote and then could not confirm it
 	// had removed: they are not the session's, but the datapath may still hold them, and
