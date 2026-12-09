@@ -127,7 +127,7 @@ func assertAccepted(t *testing.T, causeIE *ie.IE, what string) {
 func modifySession(t *testing.T, pConn *PFCPConn, localSEID uint64, ies ...*ie.IE) {
 	t.Helper()
 
-	smreq := message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, ies...)
+	smreq := message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0, ies...)
 
 	rsp, err := pConn.handleSessionModificationRequest(smreq)
 	if err != nil {

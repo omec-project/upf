@@ -1796,7 +1796,7 @@ func TestARefusedModificationRestoresTheQuotaGate(t *testing.T) {
 	grant := ie.NewUpdateURR(ie.NewURRID(testURRID), ie.NewVolumeQuota(volumeTOVOL, 10*mb, 0, 0))
 
 	_, err := rs.pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, rs.localSEID, 2, 0, grant))
+		message.NewSessionModificationRequest(0, 0, rs.localSEID, nextTestSeq(), 0, grant))
 	if err == nil {
 		t.Fatal("expected the modification refused")
 	}
@@ -1850,7 +1850,7 @@ func TestARefusedModificationWhoseRestoreDidNotFinishIsWrittenAgainAtTheNextPoll
 			dp.mu.Unlock()
 
 			_, err := rs.pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0,
-				rs.localSEID, 2, 0, ie.NewUpdateURR(ie.NewURRID(testURRID),
+				rs.localSEID, nextTestSeq(), 0, ie.NewUpdateURR(ie.NewURRID(testURRID),
 					ie.NewVolumeQuota(volumeTOVOL, tc.quota, 0, 0))))
 			if err == nil {
 				t.Fatal("expected the modification refused")
@@ -1996,7 +1996,7 @@ func TestARollbackKeepsEveryQERAQuotaGrantWrote(t *testing.T) {
 	grant := ie.NewUpdateURR(ie.NewURRID(testURRID), ie.NewVolumeQuota(volumeTOVOL, 10*mb, 0, 0))
 
 	_, err := rs.pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, rs.localSEID, 2, 0, grant))
+		message.NewSessionModificationRequest(0, 0, rs.localSEID, nextTestSeq(), 0, grant))
 	if err == nil {
 		t.Fatal("expected the modification refused")
 	}

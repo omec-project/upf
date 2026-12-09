@@ -185,7 +185,7 @@ func TestModificationCreatesUpdatesAndRemovesURRs(t *testing.T) {
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress), downlinkFAR(), volumeURR(testURRID))
 
-	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0, localSEID, 2, 0,
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0,
 		volumeURR(testURRID+1),
 		ie.NewUpdateURR(ie.NewURRID(testURRID+1), ie.NewVolumeThreshold(volumeTOVOL, 5000, 0, 0)),
 		ie.NewRemoveURR(ie.NewURRID(testURRID)),
@@ -358,7 +358,7 @@ func TestModificationRefusesWhatThisUPFDoesNotActOn(t *testing.T) {
 				tc.ies...)
 
 			rsp, err := pConn.handleSessionModificationRequest(
-				message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, ies...))
+				message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0, ies...))
 			if err == nil {
 				t.Fatal("the modification was accepted")
 			}
@@ -504,7 +504,7 @@ func TestModificationRefusesPFCPSMReqFlagsItCannotRead(t *testing.T) {
 		corePDR(downlinkPDRID, firstUEAddress), downlinkFAR(), volumeURR(testURRID))
 
 	// As the control plane would send it, so the empty IE survives parsing.
-	b, err := message.NewSessionModificationRequest(0, 0, localSEID, 2, 0,
+	b, err := message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0,
 		ie.NewUpdateURR(ie.NewURRID(testURRID), ie.NewVolumeThreshold(volumeTOVOL, 5000, 0, 0)),
 		ie.New(ie.PFCPSMReqFlags, nil)).Marshal()
 	if err != nil {
@@ -534,7 +534,7 @@ func TestModificationIgnoresAQueryWhenUsageReportingIsOff(t *testing.T) {
 	pConn := establishingConn(t, nil)
 	localSEID := establishStaticSession(t, pConn, corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
 
-	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0, localSEID, 2, 0,
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0,
 		ie.NewQueryURR(ie.NewURRID(testURRID)), ie.NewPFCPSMReqFlags(0x04)))
 	if err != nil {
 		t.Fatalf("modification refused: %v", err)
@@ -549,7 +549,7 @@ func TestModificationIgnoresEmptyPFCPSMReqFlagsWhenUsageReportingIsOff(t *testin
 	pConn := establishingConn(t, nil)
 	localSEID := establishStaticSession(t, pConn, corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
 
-	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0, localSEID, 2, 0,
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0,
 		ie.New(ie.PFCPSMReqFlags, nil)))
 	if err != nil {
 		t.Fatalf("modification refused: %v", err)

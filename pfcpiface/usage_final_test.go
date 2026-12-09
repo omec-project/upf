@@ -199,7 +199,7 @@ func (rs *reportingSetup) modify(t *testing.T, ies ...*ie.IE) *message.SessionMo
 	t.Helper()
 
 	rsp, err := rs.pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, rs.localSEID, 2, 0, ies...))
+		message.NewSessionModificationRequest(0, 0, rs.localSEID, nextTestSeq(), 0, ies...))
 	if err != nil {
 		t.Fatalf("modification refused: %v", err)
 	}

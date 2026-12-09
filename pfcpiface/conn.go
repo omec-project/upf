@@ -78,9 +78,9 @@ type PFCPConn struct {
 	// refusal that changes nothing.
 	sessionsMu sync.Mutex
 
-	// deletions answers a retransmitted Session Deletion Request. Under sessionsMu; it
-	// lasts as long as the connection, across re-associations.
-	deletions deletionResponses
+	// responses answers a retransmitted Session Deletion or Modification Request.
+	// Under sessionsMu; it lasts as long as the connection, across re-associations.
+	responses responseCache
 }
 
 func (pConn *PFCPConn) startHeartBeatMonitor() {
