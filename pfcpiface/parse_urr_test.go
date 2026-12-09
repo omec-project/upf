@@ -289,6 +289,60 @@ func TestARepeatedIERefusesTheURROnlyAsItsFirstCopy(t *testing.T) {
 	}
 }
 
+// An Update PDR whose URR ID has a length of 0 asks to stop applying URRs to the PDR
+// (clause 5.6.3): its URR list is given, and empty, so the update clears the PDR's URRs
+// rather than keeping them.
+func TestParsePDRTakesAZeroLengthURRIDAsNoURRs(t *testing.T) {
+	var p pdr
+
+	err := p.parsePDR(ie.NewUpdatePDR(
+		ie.NewPDRID(downlinkPDRID),
+		ie.NewPrecedence(establishedPrecedence),
+		ie.NewPDI(
+			ie.NewSourceInterface(ie.SrcInterfaceCore),
+			ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+		),
+		ie.NewFARID(downlinkFARID),
+		ie.New(ie.URRID, nil),
+	), 1, nil, nil)
+	if err != nil {
+		t.Fatalf("parsePDR: %v", err)
+	}
+
+	if !p.hasURRIDs || len(p.urrIDList) != 0 {
+		t.Fatalf("expected an empty URR list that is given, got hasURRIDs=%v %v", p.hasURRIDs, p.urrIDList)
+	}
+
+	s := PFCPSession{pdrs: []pdr{{pdrID: downlinkPDRID, urrIDList: []uint32{testURRID}, hasURRIDs: true}}}
+	if err := s.UpdatePDR(p); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := s.pdrs[0].urrIDList; len(got) != 0 {
+		t.Fatalf("the update kept the PDR's URRs %v, expected none", got)
+	}
+}
+
+// The clause gives a URR ID of length 0 its meaning only in an Update PDR: in a Create PDR
+// it is still refused.
+func TestParsePDRRefusesAZeroLengthURRIDInACreatePDR(t *testing.T) {
+	var p pdr
+
+	err := p.parsePDR(ie.NewCreatePDR(
+		ie.NewPDRID(downlinkPDRID),
+		ie.NewPrecedence(establishedPrecedence),
+		ie.NewPDI(
+			ie.NewSourceInterface(ie.SrcInterfaceCore),
+			ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+		),
+		ie.NewFARID(downlinkFARID),
+		ie.New(ie.URRID, nil),
+	), 1, nil, nil)
+	if err == nil {
+		t.Fatalf("a Create PDR with a URR ID of length 0 was accepted, with URRs %v", p.urrIDList)
+	}
+}
+
 // An Update PDR lists the URR IDs to associate as a Create PDR does, and a URR it lists
 // twice is associated once.
 func TestParsePDRAssociatesAURRAnUpdatePDRRepeatsOnce(t *testing.T) {
