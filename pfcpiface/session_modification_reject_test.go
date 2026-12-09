@@ -236,7 +236,7 @@ func TestARefusedModificationDoesNotRemoveTheRulesItParsed(t *testing.T) {
 		corePDR(downlinkPDRID, firstUEAddress),
 		corePDR(secondPDRID, secondUEAddress), downlinkFAR())
 
-	pConn.upf.datapath = &recordingDP{refuseNextDelete: true}
+	pConn.upf.Datapath = &recordingDP{refuseNextDelete: true}
 
 	refuseModification(t, pConn, localSEID, ErrWriteToDatapath,
 		ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID)))
