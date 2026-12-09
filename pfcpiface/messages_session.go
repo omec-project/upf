@@ -128,6 +128,8 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 			ie.CauseNoResourcesAvailable)
 	}
 
+	session.remoteIP = fseidIP
+
 	// From here the session holds resources before it is known whether it will exist:
 	// NewPFCPSession has counted it, and parsing a CHOOSE PDR allocates the UE address
 	// (parse_pdr.go) as a side effect of reading it. A rejected establishment is not
@@ -478,17 +480,17 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	before := session.PacketForwardingRules
 	session.PacketForwardingRules = before.Clone()
 
-	var fseidIP uint32
-
 	if smreq.CPFSEID != nil {
 		fseid, err := smreq.CPFSEID.FSEID()
 		if err == nil {
 			session.remoteSEID = fseid.SEID
-			fseidIP = ip2int(fseid.IPv4Address)
+			session.remoteIP = ip2int(fseid.IPv4Address)
 
 			logger.PfcpLog.Debugln("updated FSEID from session modification request")
 		}
 	}
+
+	fseidIP := session.remoteIP
 
 	remoteSEID = session.remoteSEID
 	heldAddress = upf.ippool.Holds(localSEID)
@@ -573,9 +575,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 				return sendError(err)
 			}
 
+			// A modification of a URR the session does not hold is refused (clause 6.3.3.3).
 			if err = session.UpdateURR(u, has, now); err != nil {
-				logger.PfcpLog.Errorln("session URR update failed", err)
-				continue
+				return sendError(err)
 			}
 		}
 	}
@@ -617,10 +619,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 
 		p.fseidIP = fseidIP
 
-		err = session.UpdatePDR(p)
-		if err != nil {
-			logger.PfcpLog.Errorln("session PDR update failed", err)
-			continue
+		// A modification of a PDR the session does not hold is refused (clause 6.3.3.3).
+		if err = session.UpdatePDR(p); err != nil {
+			return sendError(err)
 		}
 
 		addPDRs = append(addPDRs, p)
@@ -638,10 +639,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 
 		f.fseidIP = fseidIP
 
-		err = session.UpdateFAR(&f, &endMarkerList)
-		if err != nil {
-			logger.PfcpLog.Errorln("session PDR update failed", err)
-			continue
+		// A modification of a FAR the session does not hold is refused (clause 6.3.3.3).
+		if err = session.UpdateFAR(&f, &endMarkerList); err != nil {
+			return sendError(err)
 		}
 
 		addFARs = append(addFARs, f)
@@ -653,10 +653,10 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 			return sendError(err)
 		}
 
+		// A modification of a QER the session does not hold is refused (clause 6.3.3.3).
 		q, err := session.UpdateQER(u)
 		if err != nil {
-			logger.PfcpLog.Errorln("session QER update failed", err)
-			continue
+			return sendError(err)
 		}
 
 		addQERs = append(addQERs, q)
@@ -696,6 +696,13 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		func(q qer) uint32 { return q.qerID })
 	addPDRs = withPDRs(addPDRs, remarkedPDRs)
 	addQERs = withQERs(withQERs(addQERs, gated), remarkedQERs)
+
+	// A Remove of a rule the session does not hold is refused (clause 6.3.3.3). The removal
+	// loops run after the write, so it is looked for here: found there, the refusal would
+	// first have to take the message back out of the datapath.
+	if err := session.checkRemovals(smreq); err != nil {
+		return sendError(err)
+	}
 
 	updated := PacketForwardingRules{
 		pdrs: addPDRs,
@@ -829,6 +836,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	delFARs := make([]far, 0, MaxItems)
 	delQERs := make([]qer, 0, MaxItems)
 
+	// checkRemovals has found every rule these loops remove, so their refusals are not
+	// expected; they are kept so that a removal the check missed is still refused, and
+	// rolled back, rather than written.
 	for _, rPDR := range smreq.RemovePDR {
 		pdrID, err := rPDR.PDRID()
 		if err != nil {
@@ -1247,23 +1257,105 @@ var errQueryNotSupported = errors.New("query URR not supported by this UPF")
 // does not define.
 const causeAllDynamicAddressesAreOccupied uint8 = 79
 
+// checkRemovals refuses a modification whose Remove PDR, Remove FAR or Remove QER names a
+// rule the session does not hold, or whose rule ID cannot be read, with the error the
+// removal loops would give it -- for the same IE, since it walks them in their order.
+// A second Remove of one ID names a rule the first has taken out, unless the session holds
+// two rules of that ID, as a Create naming a held ID leaves it.
+func (s *PFCPSession) checkRemovals(smreq *message.SessionModificationRequest) error {
+	if len(smreq.RemovePDR)+len(smreq.RemoveFAR)+len(smreq.RemoveQER) == 0 {
+		return nil
+	}
+
+	type key struct {
+		ruleType uint8
+		id       uint32
+	}
+
+	taken := make(map[key]int)
+
+	take := func(ruleType uint8, id uint32, held int) error {
+		k := key{ruleType, id}
+		if taken[k] >= held {
+			return &ruleNotFound{ruleType: ruleType, ruleID: id}
+		}
+
+		taken[k]++
+
+		return nil
+	}
+
+	for _, r := range smreq.RemovePDR {
+		id, err := r.PDRID()
+		if err != nil {
+			return err
+		}
+
+		if err = take(ie.RuleIDTypePDR, uint32(id),
+			countRules(s.pdrs, func(p pdr) bool { return p.pdrID == uint32(id) })); err != nil {
+			return err
+		}
+	}
+
+	for _, r := range smreq.RemoveFAR {
+		id, err := r.FARID()
+		if err != nil {
+			return err
+		}
+
+		if err = take(ie.RuleIDTypeFAR, id,
+			countRules(s.fars, func(f far) bool { return f.farID == id })); err != nil {
+			return err
+		}
+	}
+
+	for _, r := range smreq.RemoveQER {
+		id, err := r.QERID()
+		if err != nil {
+			return err
+		}
+
+		if err = take(ie.RuleIDTypeQER, id,
+			countRules(s.qers, func(q qer) bool { return q.qerID == id })); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// countRules counts the rules that match.
+func countRules[R any](rules []R, match func(R) bool) int {
+	n := 0
+
+	for _, r := range rules {
+		if match(r) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // refusalCause is the cause a refused session message is answered with: "Rule
 // creation/modification Failure" for a URR this UPF cannot store and apply as provisioned,
-// or a PDR its datapath cannot program (clauses 6.3.2.3 and 6.3.3.3), "Service not
-// supported" for a query for usage reports (clause 8.2.1), "All dynamic addresses are
-// occupied" when the UE IP pool of the Network Instance is exhausted (clause 8.2.1),
+// a PDR its datapath cannot program, or an update or removal of a rule the session does
+// not hold (clauses 6.3.2.3 and 6.3.3.3), "Service not supported" for a query for usage
+// reports (clause 8.2.1), "All dynamic addresses are occupied" when the UE IP pool of the
+// Network Instance is exhausted (clause 8.2.1),
 // "Mandatory IE missing" or "Mandatory IE incorrect" for an IE that is missing or cannot
 // be decoded (clause 7.6), "Request rejected" otherwise.
 func refusalCause(err error) uint8 {
 	var (
 		urr            *urrNotActedOn
 		unprogrammable *pdrNotProgrammable
+		unknown        *ruleNotFound
 	)
 
 	invalid, isInvalid := errors.AsType[*invalidIE](err)
 
 	switch {
-	case errors.As(err, &urr), errors.As(err, &unprogrammable):
+	case errors.As(err, &urr), errors.As(err, &unprogrammable), errors.As(err, &unknown):
 		return ie.CauseRuleCreationModificationFailure
 	case isInvalid && invalid.missing:
 		return ie.CauseMandatoryIEMissing
@@ -1290,6 +1382,10 @@ func failedRuleID(err error) *ie.IE {
 	var unprogrammable *pdrNotProgrammable
 	if errors.As(err, &unprogrammable) {
 		return ie.NewFailedRuleID(ie.RuleIDTypePDR, uint32(unprogrammable.pdrID))
+	}
+
+	if unknown, ok := errors.AsType[*ruleNotFound](err); ok {
+		return ie.NewFailedRuleID(unknown.ruleType, unknown.ruleID)
 	}
 
 	return nil
