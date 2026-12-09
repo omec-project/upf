@@ -5,9 +5,11 @@ package fake_bess
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
+	"syscall"
 
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/omec-project/upf-epc/pfcpiface/bess_pb"
@@ -102,6 +104,7 @@ type FakeFar struct {
 	dstIntf       uint8
 	sendEndMarker bool
 	action        uint8
+	fwdAction     uint8
 	tunnelType    uint8
 	tunnelIP4Src  uint32
 	tunnelIP4Dst  uint32
@@ -126,6 +129,24 @@ const (
 	farDrop     uint8 = 2
 	farNotify   uint8 = 4
 )
+
+// ActionValue returns the datapath action the PFCP agent installed for this FAR:
+// the BESS-side value (farForwardD/farForwardU/farDrop/...), not the PFCP
+// apply-action bitmap. Note this is the value GtpuEncap also consumes as the
+// GTP-U PDU Session Container PDU Type, so it never carries a duplication
+// variant — see ForwardActionValue.
+func (f *FakeFar) ActionValue() uint8 {
+	return f.action
+}
+
+// ForwardActionValue returns the value the pipeline's executeFAR splits on, which
+// is where content duplication is signalled (farForwardDAndDuplicate,
+// farForwardUAndDuplicate, and farForwardUEncapAndDuplicate for an uplink FAR
+// that creates an outer header toward another UPF). Assert on this, not
+// ActionValue, when checking that interception reached the datapath.
+func (f *FakeFar) ForwardActionValue() uint8 {
+	return f.fwdAction
+}
 
 func (f *FakeFar) Drops() bool {
 	return f.action == farDrop
@@ -165,6 +186,8 @@ type fakeBessService struct {
 	bess_pb.UnimplementedBESSControlServer
 	modules map[string]module
 	mtx     sync.Mutex
+	// farValues is the number of values farLookup declares, as the pipeline would.
+	farValues int
 
 	// refusePdrAdd holds the PDR IDs whose next add the pdrLookup module declines.
 	refusePdrAdd map[uint32]bool
@@ -182,9 +205,22 @@ const (
 func newFakeBESSService() *fakeBessService {
 	return &fakeBessService{
 		modules:      make(map[string]module),
+		farValues:    farLookupValues,
 		refusePdrAdd: make(map[uint32]bool),
 	}
 }
+
+// moduleRefusal is a module declining a request over a healthy RPC. BESS answers that with
+// gRPC OK and a CommandResponse carrying the errno and the module's message, and the agent
+// reads it as the datapath refusing the rule. A gRPC error means something else to the
+// agent -- a request that did not complete, answered as accepted -- so a refusal returned
+// as one would have the fake accept what BESS refuses.
+type moduleRefusal struct {
+	code int32
+	msg  string
+}
+
+func (r *moduleRefusal) Error() string { return r.msg }
 
 // refuseNextPdrAdd has the pdrLookup module decline the next add of the PDR.
 func (b *fakeBessService) refuseNextPdrAdd(pdrID uint32) {
@@ -245,13 +281,14 @@ func (b *fakeBessService) unsafeGetOrAddModule(name string) module {
 		switch name {
 		case pdrLookupModuleName:
 			b.modules[name] = &wildcardModule{
-				baseModule{name: name},
-				nil,
+				baseModule: baseModule{name: name},
+				entries:    nil,
 			}
 		case farLookupModuleName:
 			b.modules[name] = &exactMatchModule{
-				baseModule{name: name},
-				nil,
+				baseModule: baseModule{name: name},
+				entries:    nil,
+				values:     b.farValues,
 			}
 		case appQerModuleName, sessionQerModuleName:
 			b.modules[name] = &qosModule{
@@ -296,15 +333,9 @@ func (b *fakeBessService) ModuleCommand(ctx context.Context, request *bess_pb.Co
 
 	m := b.unsafeGetOrAddModule(request.Name)
 	if err := m.HandleRequest(request.Cmd, request.Arg); err != nil {
-		// The real modules answer a delete of a rule they do not hold with ENOENT in the
-		// response, over a healthy RPC, and the agent counts that as done. As a gRPC
-		// error it would read as an RPC that did not complete, which the agent treats as
-		// an unknown outcome.
-		if status.Code(err) == codes.NotFound {
-			return &bess_pb.CommandResponse{Error: &bess_pb.Error{
-				Code:   errnoNoEntry,
-				Errmsg: status.Convert(err).Message(),
-			}}, nil
+		var refusal *moduleRefusal
+		if errors.As(err, &refusal) {
+			return &bess_pb.CommandResponse{Error: &bess_pb.Error{Code: refusal.code, Errmsg: refusal.msg}}, nil
 		}
 
 		return nil, err
@@ -377,6 +408,7 @@ func UnmarshalFar(em *bess_pb.ExactMatchCommandAddArg) (f FakeFar) {
 	f.tunnelIP4Dst = uint32(em.Values[3].GetValueInt())
 	f.tunnelTEID = uint32(em.Values[4].GetValueInt())
 	f.tunnelPort = uint16(em.Values[5].GetValueInt())
+	f.fwdAction = uint8(em.Values[6].GetValueInt())
 
 	return f
 }
@@ -425,18 +457,25 @@ func (b *baseModule) HandleRequest(cmd string, arg *anypb.Any) (err error) {
 }
 
 type wildcardModule struct {
+	mutex sync.Mutex
 	baseModule
 	entries []*bess_pb.WildcardMatchCommandAddArg
 }
 
+// GetState returns copies of the entries: a caller reads them after the lock is
+// released, while HandleRequest updates matching entries in place.
 func (w *wildcardModule) GetState() (msgs []proto.Message) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	for _, e := range w.entries {
-		msgs = append(msgs, e)
+		msgs = append(msgs, proto.Clone(e))
 	}
 	return msgs
 }
 
 func (w *wildcardModule) HandleRequest(cmd string, arg *anypb.Any) (err error) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
 	if err = w.baseModule.HandleRequest(cmd, arg); err != nil {
 		return err
 	}
@@ -460,7 +499,16 @@ func (w *wildcardModule) HandleRequest(cmd string, arg *anypb.Any) (err error) {
 			}
 		}
 		if idx == -1 {
-			return status.Errorf(codes.NotFound, msgEntryNotFound, wc)
+			// WildcardMatch's answer for a rule it does not hold depends on where the rule
+			// would be (CommandDelete, wildcard_match.cc). A rule an index set takes -- in
+			// up4.bess, a PDR that pins the UE address -- is answered ENOENT. Any other is
+			// looked for in the mask tables, which answer ENOENT only when no table has the
+			// rule's mask: with the mask present and the key absent, DelEntry's false
+			// converts to 0 and the delete succeeds. This fake keeps no tables or index
+			// sets, so it answers ENOENT for every rule it does not hold. The agent takes
+			// both answers to a delete as success (bess.go, errnoNoEntry), so nothing it
+			// does depends on which one it gets.
+			return &moduleRefusal{code: errnoNoEntry, msg: "failed to delete a rule"}
 		} else {
 			log.Debugf(msgDeletedEntry, w.entries[idx])
 			w.entries = append(w.entries[:idx], w.entries[idx+1:]...)
@@ -510,18 +558,27 @@ func (w *wildcardModule) handleAddEntry(arg *anypb.Any) error {
 }
 
 type exactMatchModule struct {
+	mutex sync.Mutex
 	baseModule
 	entries []*bess_pb.ExactMatchCommandAddArg
+	// values is the number of values a rule must carry; zero checks nothing.
+	values int
 }
 
+// GetState returns copies of the entries: a caller reads them after the lock is
+// released, while HandleRequest updates matching entries in place.
 func (e *exactMatchModule) GetState() (msgs []proto.Message) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
 	for _, em := range e.entries {
-		msgs = append(msgs, em)
+		msgs = append(msgs, proto.Clone(em))
 	}
 	return msgs
 }
 
 func (e *exactMatchModule) HandleRequest(cmd string, arg *anypb.Any) (err error) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
 	if err = e.baseModule.HandleRequest(cmd, arg); err != nil {
 		return err
 	}
@@ -544,7 +601,8 @@ func (e *exactMatchModule) HandleRequest(cmd string, arg *anypb.Any) (err error)
 			}
 		}
 		if idx == -1 {
-			return status.Errorf(codes.NotFound, msgEntryNotFound, em)
+			// ExactMatch answers a rule it does not hold with ENOENT in the response.
+			return &moduleRefusal{code: errnoNoEntry, msg: "rule doesn't exist"}
 		} else {
 			log.Debugf(msgDeletedEntry, e.entries[idx])
 			e.entries = append(e.entries[:idx], e.entries[idx+1:]...)
@@ -564,12 +622,28 @@ func (e *exactMatchModule) HandleRequest(cmd string, arg *anypb.Any) (err error)
 	return nil
 }
 
+// farLookupValues is the number of values farLookup declares in conf/up4.bess and
+// conf/closed_loop.bess: action, tunnel type, the tunnel's source and destination addresses,
+// its TEID and port, and fwd_action.
+const farLookupValues = 7
+
 func (e *exactMatchModule) handleAddEntry(arg *anypb.Any) error {
 	log := logger.BessLog.With("module", e.Name(), "cmd", addCmd)
 
 	em := &bess_pb.ExactMatchCommandAddArg{}
 	if err := arg.UnmarshalTo(em); err != nil {
 		return err
+	}
+
+	// BESS's ExactMatch refuses a rule whose value count is not the table's (EINVAL, in the
+	// CommandResponse of a successful RPC), so an agent and a pipeline that disagree on the
+	// FAR layout fail every insertion. The fake does the same, the same way, rather than
+	// storing a rule UnmarshalFar cannot read.
+	if e.values != 0 && len(em.GetValues()) != e.values {
+		return &moduleRefusal{
+			code: int32(syscall.EINVAL),
+			msg:  fmt.Sprintf("rule has incorrect number of values. Need %d, has %d", e.values, len(em.GetValues())),
+		}
 	}
 
 	var existing *bess_pb.ExactMatchCommandAddArg
@@ -602,7 +676,7 @@ func (q *qosModule) GetState() (msgs []proto.Message) {
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
 	for _, em := range q.entries {
-		msgs = append(msgs, em)
+		msgs = append(msgs, proto.Clone(em))
 	}
 	return msgs
 }
@@ -632,7 +706,10 @@ func (q *qosModule) HandleRequest(cmd string, arg *anypb.Any) (err error) {
 			}
 		}
 		if idx == -1 {
-			return status.Errorf(codes.NotFound, msgEntryNotFound, qc)
+			// Qos::CommandDelete discards its table's answer and succeeds.
+			log.Debugf(msgEntryNotFound, qc)
+
+			return nil
 		} else {
 			log.Debugf(msgDeletedEntry, q.entries[idx])
 			q.entries = append(q.entries[:idx], q.entries[idx+1:]...)
@@ -715,7 +792,11 @@ func (q *gtpuPathMonitoringModule) HandleRequest(cmd string, arg *anypb.Any) (er
 			}
 		}
 		if idx == -1 {
-			return status.Errorf(codes.NotFound, msgEntryNotFound, qc)
+			// GtpuPathMonitoring::CommandDelete logs an address it does not know and
+			// succeeds.
+			log.Debugf(msgEntryNotFound, qc)
+
+			return nil
 		} else {
 			log.Debugf(msgDeletedEntry, q.entries[idx])
 			q.entries = append(q.entries[:idx], q.entries[idx+1:]...)
