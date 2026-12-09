@@ -436,6 +436,38 @@ func TestRunReleasesDatapathWhenSetupFails(t *testing.T) {
 	}
 }
 
+// A simulation that stops early, here because main's context was cancelled by
+// a signal, returns before setup, so Run has to release the datapath itself.
+func TestRunReleasesDatapathWhenSimulationIsCancelled(t *testing.T) {
+	useTestRegistry(t)
+
+	saved := simulate
+	simulate = simModeCreateAndContinue
+
+	t.Cleanup(func() { simulate = saved })
+
+	conf := loopbackConf(t)
+	conf.SimInfo.MaxSessions = 1
+
+	dp := &exitDP{}
+
+	p, err := NewPFCPIface(conf, dp)
+	if err != nil {
+		t.Fatalf("NewPFCPIface: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := p.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+
+	if !dp.exited {
+		t.Error("the agent didn't release its datapath")
+	}
+}
+
 func TestFirstAddressIPWithoutAddresses(t *testing.T) {
 	_, err := firstAddressIP("eth9", nil)
 	if err == nil || !strings.Contains(err.Error(), "eth9 has no addresses") {

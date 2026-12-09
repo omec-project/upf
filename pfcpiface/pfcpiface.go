@@ -105,11 +105,17 @@ func (p *PFCPIface) setUp() error {
 // failed, which stops the agent.
 func (p *PFCPIface) Run(ctx context.Context) error {
 	if simulate.enable() {
+		// Returning here means Serve never runs to release the datapath that
+		// NewUPF set up, so release it before returning.
 		if err := p.upf.sim(ctx, simulate, &p.conf.SimInfo); err != nil {
+			p.upf.Exit()
+
 			return fmt.Errorf("simulating sessions: %w", err)
 		}
 
 		if !simulate.keepGoing() {
+			p.upf.Exit()
+
 			return nil
 		}
 	}
