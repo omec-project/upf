@@ -436,8 +436,9 @@ func TestRunReleasesDatapathWhenSetupFails(t *testing.T) {
 	}
 }
 
-// A simulation that stops early, here because main's context was cancelled by
-// a signal, returns before setup, so Run has to release the datapath itself.
+// A simulation stopped by a signal, which cancels main's context, returns before
+// setup: Run releases the datapath itself, and returns nil, since the agent was
+// asked to stop.
 func TestRunReleasesDatapathWhenSimulationIsCancelled(t *testing.T) {
 	useTestRegistry(t)
 
@@ -459,8 +460,10 @@ func TestRunReleasesDatapathWhenSimulationIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if err := p.Run(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Run = %v, want context.Canceled", err)
+	// Cancelling is how main stops the agent, so Run returns nil, as it does
+	// when cancelled while serving.
+	if err := p.Run(ctx); err != nil {
+		t.Fatalf("Run = %v after its context was cancelled during a simulation, want nil", err)
 	}
 
 	if !dp.exited {

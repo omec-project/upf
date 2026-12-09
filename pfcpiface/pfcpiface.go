@@ -101,14 +101,23 @@ func (p *PFCPIface) setUp() error {
 }
 
 // Run serves PFCP until the agent is stopped, by cancelling ctx or by Stop.
-// It returns an error if the agent couldn't start, or if its HTTP server
-// failed, which stops the agent.
+// It returns an error if the agent couldn't start, if a simulation failed, or
+// if its HTTP server failed, which stops the agent. Cancelling ctx, during a
+// simulation too, is a stop and not a failure.
 func (p *PFCPIface) Run(ctx context.Context) error {
 	if simulate.enable() {
 		// Returning here means Serve never runs to release the datapath that
 		// NewUPF set up, so release it before returning.
 		if err := p.upf.sim(ctx, simulate, &p.conf.SimInfo); err != nil {
 			p.upf.Exit()
+
+			// A signal stopped the simulation: the agent was asked to stop, so
+			// it stops as it would once serving, without failing.
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				logger.PfcpLog.Infoln("simulation stopped:", context.Cause(ctx))
+
+				return nil
+			}
 
 			return fmt.Errorf("simulating sessions: %w", err)
 		}
