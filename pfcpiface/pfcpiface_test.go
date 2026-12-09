@@ -53,9 +53,9 @@ func loopbackName(t *testing.T) string {
 func TestNewPFCPIfaceUsesGivenDatapath(t *testing.T) {
 	dp := &setUpfInfoDP{}
 
-	p, err := newPFCPIface(loopbackConf(t), dp)
+	p, err := NewPFCPIface(loopbackConf(t), dp)
 	if err != nil {
-		t.Fatalf("newPFCPIface: %v", err)
+		t.Fatalf("NewPFCPIface: %v", err)
 	}
 
 	if p.fp != dp {
@@ -129,9 +129,9 @@ func TestNewPFCPIfaceReturnsSetupErrors(t *testing.T) {
 				dp = &setUpfInfoDP{}
 			}
 
-			_, err := newPFCPIface(conf, dp)
+			_, err := NewPFCPIface(conf, dp)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("newPFCPIface error = %v, want one mentioning %q", err, tt.want)
+				t.Fatalf("NewPFCPIface error = %v, want one mentioning %q", err, tt.want)
 			}
 		})
 	}
@@ -256,19 +256,26 @@ func runnableAgent(t *testing.T, port string, dp Datapath) *PFCPIface {
 	conf.N4Addr = "127.0.0.1"
 	conf.CPIface.HTTPPort = port
 
-	p, err := newPFCPIface(conf, dp)
+	p, err := NewPFCPIface(conf, dp)
 	if err != nil {
-		t.Fatalf("newPFCPIface: %v", err)
+		t.Fatalf("NewPFCPIface: %v", err)
 	}
 
 	return p
 }
 
-// runAgent starts Run and returns the channel its result arrives on.
+// runAgent starts Run, with a context nothing cancels, and returns the channel
+// its result arrives on.
 func runAgent(p *PFCPIface) <-chan error {
+	return runAgentWithContext(context.Background(), p)
+}
+
+// runAgentWithContext starts Run with ctx and returns the channel its result
+// arrives on.
+func runAgentWithContext(ctx context.Context, p *PFCPIface) <-chan error {
 	done := make(chan error, 1)
 
-	go func() { done <- p.Run() }()
+	go func() { done <- p.Run(ctx) }()
 
 	return done
 }
@@ -380,6 +387,31 @@ func TestRunReturnsNilAfterStop(t *testing.T) {
 	}
 }
 
+// Cancelling Run's context stops the agent, as SIGINT and SIGTERM do through the
+// context main passes, and Run returns nil once the agent has stopped.
+func TestRunStopsWhenItsContextIsCancelled(t *testing.T) {
+	useTestRegistry(t)
+
+	port := freePort(t)
+	p := runnableAgent(t, port, &fakeDP{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := runAgentWithContext(ctx, p)
+
+	waitForHTTP(t, port)
+	cancel()
+
+	if err := waitForRun(t, done); err != nil {
+		t.Fatalf("Run returned %v after its context was cancelled, want nil", err)
+	}
+
+	if prometheus.Unregister(newUpfCollector(p.upf)) {
+		t.Error("Run returned with the agent's UPF collector still registered")
+	}
+}
+
 // When setup fails after NewUPF, Serve never runs to release the datapath, so
 // Run has to.
 func TestRunReleasesDatapathWhenSetupFails(t *testing.T) {
@@ -390,12 +422,12 @@ func TestRunReleasesDatapathWhenSetupFails(t *testing.T) {
 
 	dp := &exitDP{}
 
-	p, err := newPFCPIface(conf, dp)
+	p, err := NewPFCPIface(conf, dp)
 	if err != nil {
-		t.Fatalf("newPFCPIface: %v", err)
+		t.Fatalf("NewPFCPIface: %v", err)
 	}
 
-	if err := p.Run(); err == nil {
+	if err := p.Run(context.Background()); err == nil {
 		t.Fatal("Run succeeded with a PFCP address it can't listen on")
 	}
 

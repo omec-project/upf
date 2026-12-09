@@ -40,6 +40,9 @@ func (u upfMsgType) String() string {
 	}
 }
 
+// Datapath is what the PFCP agent programs: BESS (NewBESS) in the UPF, or a fake in
+// tests. Its methods use the agent's own types, so implementations live in this
+// package.
 type Datapath interface {
 	/* Close any pending sessions */
 	Exit()

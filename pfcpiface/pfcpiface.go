@@ -9,10 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"os"
-	"os/signal"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/omec-project/upf-epc/logger"
@@ -44,14 +41,9 @@ type PFCPIface struct {
 	stopDone chan struct{}
 }
 
-// NewPFCPIface returns a PFCP agent that programs BESS.
-func NewPFCPIface(conf Conf) (*PFCPIface, error) {
-	return newPFCPIface(conf, &bess{})
-}
-
-// newPFCPIface returns a PFCP agent that programs fp, so tests can run the
-// agent against a fake datapath.
-func newPFCPIface(conf Conf, fp Datapath) (*PFCPIface, error) {
+// NewPFCPIface returns a PFCP agent that programs fp, such as the BESS
+// datapath NewBESS returns. It sets the datapath up for the agent.
+func NewPFCPIface(conf Conf, fp Datapath) (*PFCPIface, error) {
 	pfcpIface := &PFCPIface{
 		conf: conf,
 		fp:   fp,
@@ -108,12 +100,12 @@ func (p *PFCPIface) setUp() error {
 	return nil
 }
 
-// Run serves PFCP until the agent is stopped, by a signal or by Stop. It
-// returns an error if the agent couldn't start, or if its HTTP server failed,
-// which stops the agent.
-func (p *PFCPIface) Run() error {
+// Run serves PFCP until the agent is stopped, by cancelling ctx or by Stop.
+// It returns an error if the agent couldn't start, or if its HTTP server
+// failed, which stops the agent.
+func (p *PFCPIface) Run(ctx context.Context) error {
 	if simulate.enable() {
-		if err := p.upf.sim(simulate, &p.conf.SimInfo); err != nil {
+		if err := p.upf.sim(ctx, simulate, &p.conf.SimInfo); err != nil {
 			return fmt.Errorf("simulating sessions: %w", err)
 		}
 
@@ -151,18 +143,12 @@ func (p *PFCPIface) Run() error {
 		httpErr <- nil
 	}()
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	signal.Notify(sig, syscall.SIGTERM)
-
-	// Run can return without a signal, so stop listening for one when it
-	// does, rather than leave the subscription and this goroutine behind.
-	defer signal.Stop(sig)
-
+	// Run can return without ctx being cancelled, so this goroutine also ends
+	// when the agent stops, rather than outliving Run.
 	go func() {
 		select {
-		case oscall := <-sig:
-			logger.PfcpLog.Infof("system call received: %+v", oscall)
+		case <-ctx.Done():
+			logger.PfcpLog.Infoln("stopping the agent:", context.Cause(ctx))
 			p.Stop()
 		case <-p.stopDone:
 		}

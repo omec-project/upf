@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"flag"
 	"fmt"
 	"math"
 	"net"
@@ -99,10 +98,6 @@ var intEnc = func(u uint64) *pb.FieldData {
 	return &pb.FieldData{Encoding: &pb.FieldData_ValueInt{ValueInt: u}}
 }
 
-var bessIP = flag.String("bess", "localhost:10514", "BESS IP/port combo")
-
-var enableGtpuPathMonitoring = false
-
 // The collectors find these by type assertion, so a bess that stopped
 // implementing one would silently report no metrics instead of failing to build.
 var (
@@ -111,6 +106,9 @@ var (
 )
 
 type bess struct {
+	// addr is BESS's gRPC address, host:port. SetUpfInfo connects to it.
+	addr string
+
 	client        pb.BESSControlClient
 	conn          *grpc.ClientConn
 	notifyStop    chan struct{}
@@ -127,6 +125,10 @@ type bess struct {
 	// address and unregister that same address, however many times it is updated.
 	pathMonitoringMu   sync.Mutex
 	pathMonitoringGnbs map[pathMonitoringKey]uint32
+
+	// pathMonitoring says the gtpuPathMonitoring module is configured: SetUpfInfo
+	// clears it, and FARs register and unregister their gNBs with it.
+	pathMonitoring bool
 
 	// gtppsc says the GTP-U encapsulation adds the PDU Session Container extension
 	// header, which the downlink flow-measure module counts.
@@ -949,7 +951,7 @@ func (b *bess) clearState() {
 
 	clearGtpuPathMonitoringCmd := &pb.GtpuPathMonitoringCommandClearArg{}
 
-	if enableGtpuPathMonitoring {
+	if b.pathMonitoring {
 		var anyGtpuPathMonitoringClear *anypb.Any
 		anyGtpuPathMonitoringClear, err = anypb.New(clearGtpuPathMonitoringCmd)
 		if err != nil {
@@ -981,6 +983,12 @@ func (b *bess) clearState() {
 	}
 }
 
+// NewBESS returns a datapath that programs the BESS instance whose gRPC server
+// is at addr, host:port. It connects when the agent is set up on it.
+func NewBESS(addr string) Datapath {
+	return &bess{addr: addr}
+}
+
 // setUpfInfo is only called at pfcp-agent's startup
 // it clears all the state in BESS
 func (b *bess) SetUpfInfo(u *upf, conf *Conf) error {
@@ -991,15 +999,15 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) error {
 	b.readQciQosMap(conf)
 	b.gtppsc = conf.GtpPsc
 	// get bess grpc client
-	logger.BessLog.Errorln("bessIP", *bessIP)
+	logger.BessLog.Errorln("bessIP", b.addr)
 
 	b.endMarkerChan = make(chan []byte, 1024)
 
-	b.conn, err = grpc.NewClient(*bessIP,
+	b.conn, err = grpc.NewClient(b.addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(bessMaxRecvMsgSize)))
 	if err != nil {
-		return fmt.Errorf("creating the BESS gRPC client for %s: %w", *bessIP, err)
+		return fmt.Errorf("creating the BESS gRPC client for %s: %w", b.addr, err)
 	}
 
 	b.client = pb.NewBESSControlClient(b.conn)
@@ -1007,9 +1015,7 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) error {
 	// Before clearState, which clears gtpuPathMonitoring only when this is set: a
 	// pfcp-agent that restarted while bessd kept running would otherwise leave the
 	// module monitoring the gNBs of sessions it has just cleared.
-	if conf.EnableGtpuPathMonitoring {
-		enableGtpuPathMonitoring = true
-	}
+	b.pathMonitoring = conf.EnableGtpuPathMonitoring
 
 	// Skip clearing state when in `simulate delete` mode, so previously
 	// created rules remain in BESS and can be individually deleted.
@@ -1666,7 +1672,7 @@ func (b *bess) addFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 			return
 		}
 
-		if enableGtpuPathMonitoring {
+		if b.pathMonitoring {
 			// A modification reaches here too, with the FAR's new version, so the
 			// registration moves with the FAR rather than being added again.
 			// Path monitoring is not a forwarding rule: a session is programmed
@@ -1711,7 +1717,7 @@ func (b *bess) delFAR(ctx context.Context, done chan<- rpcOutcome, far far) {
 
 		// Reached only once the datapath has removed the FAR: a refused delete keeps the
 		// record, so a retried delete unregisters the gNB exactly once.
-		if enableGtpuPathMonitoring {
+		if b.pathMonitoring {
 			unregister, _ := b.movePathMonitoring(pathMonitoringKey{far.fseID, far.farID}, 0)
 			if unregister == 0 && simulate.delete() {
 				// A `simulate delete` process keeps what a `simulate create` process

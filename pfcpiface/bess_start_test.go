@@ -48,9 +48,9 @@ func (s *commandRecordingBESS) sent() []string {
 	return slices.Clone(s.commands)
 }
 
-// startRecordingBESS serves a commandRecordingBESS on a local port and points the
-// agent at it for the rest of the test.
-func startRecordingBESS(t *testing.T) *commandRecordingBESS {
+// startRecordingBESS serves a commandRecordingBESS on a local port for the rest
+// of the test, and returns it with its address.
+func startRecordingBESS(t *testing.T) (*commandRecordingBESS, string) {
 	t.Helper()
 
 	var lc net.ListenConfig
@@ -76,30 +76,16 @@ func startRecordingBESS(t *testing.T) *commandRecordingBESS {
 		}
 	})
 
-	savedBessIP := *bessIP
-	savedPathMonitoring := enableGtpuPathMonitoring
-
-	t.Cleanup(func() {
-		*bessIP = savedBessIP
-		enableGtpuPathMonitoring = savedPathMonitoring
-	})
-
-	*bessIP = lis.Addr().String()
-
-	return rec
+	return rec, lis.Addr().String()
 }
-
-// The tests here write the globals *bessIP and enableGtpuPathMonitoring, so they must
-// not run in parallel.
 
 // A pfcp-agent clears the datapath when it starts. bessd runs in its own container, so it
 // can outlive a restart of the agent; its gtpuPathMonitoring module has to be cleared
 // with the rest, or it goes on monitoring the gNBs of sessions the agent no longer has.
 func TestSetUpfInfoClearsPathMonitoringOnStart(t *testing.T) {
-	rec := startRecordingBESS(t)
-	enableGtpuPathMonitoring = false // a freshly started agent
+	rec, addr := startRecordingBESS(t)
 
-	b := &bess{}
+	b := &bess{addr: addr}
 	if err := b.SetUpfInfo(&upf{}, &Conf{EnableGtpuPathMonitoring: true}); err != nil {
 		t.Fatalf("SetUpfInfo: %v", err)
 	}
@@ -109,17 +95,16 @@ func TestSetUpfInfoClearsPathMonitoringOnStart(t *testing.T) {
 		t.Errorf("SetUpfInfo did not clear gtpuPathMonitoring; module commands sent: %v", sent)
 	}
 
-	if !enableGtpuPathMonitoring {
+	if !b.pathMonitoring {
 		t.Error("SetUpfInfo did not enable path monitoring")
 	}
 }
 
 // Without path monitoring configured, the module may not exist, so nothing is sent to it.
 func TestSetUpfInfoLeavesPathMonitoringAloneWhenDisabled(t *testing.T) {
-	rec := startRecordingBESS(t)
-	enableGtpuPathMonitoring = false
+	rec, addr := startRecordingBESS(t)
 
-	b := &bess{}
+	b := &bess{addr: addr}
 	if err := b.SetUpfInfo(&upf{}, &Conf{}); err != nil {
 		t.Fatalf("SetUpfInfo: %v", err)
 	}

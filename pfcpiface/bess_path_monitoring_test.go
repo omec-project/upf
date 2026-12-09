@@ -88,14 +88,9 @@ func (r *pathMonitoringRecorder) sent() []string {
 func newPathMonitoringBess(t *testing.T) (*bess, *pathMonitoringRecorder) {
 	t.Helper()
 
-	saved := enableGtpuPathMonitoring
-	enableGtpuPathMonitoring = true
-
-	t.Cleanup(func() { enableGtpuPathMonitoring = saved })
-
 	r := &pathMonitoringRecorder{count: map[string]int{}}
 
-	return &bess{client: r}, r
+	return &bess{client: r, pathMonitoring: true}, r
 }
 
 const (
@@ -338,7 +333,7 @@ func TestPathMonitoringSimulateDeleteUndoesSimulateCreate(t *testing.T) {
 		return &upf{Datapath: b, accessIP: net.ParseIP("192.168.0.1"), coreIP: net.ParseIP("10.0.10.1")}
 	}
 
-	if err := simUPF(creating).sim(simModeCreate, info); err != nil {
+	if err := simUPF(creating).sim(context.Background(), simModeCreate, info); err != nil {
 		t.Fatalf("simulate create: %v", err)
 	}
 
@@ -351,7 +346,7 @@ func TestPathMonitoringSimulateDeleteUndoesSimulateCreate(t *testing.T) {
 
 	t.Cleanup(func() { simulate = saved })
 
-	if err := simUPF(&bess{client: r}).sim(simModeDelete, info); err != nil {
+	if err := simUPF(&bess{client: r, pathMonitoring: true}).sim(context.Background(), simModeDelete, info); err != nil {
 		t.Fatalf("simulate delete: %v", err)
 	}
 	expectMonitored(t, r, "after simulate delete", map[string]int{})
