@@ -630,11 +630,16 @@ func (d *qerWritesDP) SendMsgToUPFWithCompletion(
 
 // lastWrite is the application QER as it was last written, and whether it was.
 func (d *qerWritesDP) lastWrite() (qer, bool) {
+	return d.lastWriteOf(applicationQERID)
+}
+
+// lastWriteOf is QER qerID as it was last written, and whether it was.
+func (d *qerWritesDP) lastWriteOf(qerID uint32) (qer, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	for i := len(d.writes) - 1; i >= 0; i-- {
-		if d.writes[i].qerID == applicationQERID {
+		if d.writes[i].qerID == qerID {
 			return d.writes[i], true
 		}
 	}
@@ -698,6 +703,91 @@ func TestTheGateFollowsTheQuotaThroughTheSessionHandlers(t *testing.T) {
 	if storedSession(t, rs.pConn, rs.localSEID).qers[0].quotaClosed {
 		t.Fatal("the stored QER is still quota-closed after the new grant")
 	}
+}
+
+// A URR ID of length 0 in an Update PDR (clause 5.6.3) takes the PDR off its exhausted URR,
+// and the URR no longer gates the PDR's QER, which the update keeps: the gate is written open
+// and stored open. Another PDR the URR still measures, with a QER of its own, stays gated:
+// the URR is not reported and keeps its exhausted quota.
+func TestAPDRTakenOffItsExhaustedURRIsNoLongerGated(t *testing.T) {
+	const otherQERID = applicationQERID + 10
+
+	clearURRs := ie.NewUpdatePDR(
+		ie.NewPDRID(downlinkPDRID),
+		ie.NewPrecedence(establishedPrecedence),
+		ie.NewPDI(
+			ie.NewSourceInterface(ie.SrcInterfaceCore),
+			ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+		),
+		ie.NewFARID(downlinkFARID),
+		ie.New(ie.URRID, nil),
+		ie.NewQERID(applicationQERID),
+	)
+
+	for _, tc := range []struct {
+		name   string
+		shared bool
+	}{
+		{"the URR's last PDR", false},
+		{"a PDR beside another the URR measures", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rs, dp := newQuotaSetup(t, testQuota)
+			if tc.shared {
+				rs.modify(t,
+					ie.NewCreateQER(ie.NewQERID(otherQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+					corePDR(secondPDRID, secondUEAddress, ie.NewURRID(testURRID), ie.NewQERID(otherQERID)))
+			}
+
+			rs.exhaust(t, dp)
+
+			smres := rs.modify(t, clearURRs)
+
+			if q, _ := dp.lastWriteOf(applicationQERID); q.quotaClosed {
+				t.Error("the PDR taken off its URR kept its QER written quota-closed")
+			}
+
+			stored := storedSession(t, rs.pConn, rs.localSEID)
+			if q := storedQER(t, stored, applicationQERID); q.quotaClosed {
+				t.Error("the PDR taken off its URR has its stored QER quota-closed")
+			}
+
+			if !tc.shared {
+				return
+			}
+
+			if q, ok := dp.lastWriteOf(otherQERID); !ok || !q.quotaClosed {
+				t.Errorf("the other PDR's QER was last written %+v, expected it still quota-closed", q)
+			}
+
+			if q := storedQER(t, stored, otherQERID); !q.quotaClosed {
+				t.Error("the other PDR's stored QER is no longer quota-closed")
+			}
+
+			if len(smres.UsageReport) != 0 {
+				t.Errorf("the URR another PDR still measures reported %d times", len(smres.UsageReport))
+			}
+
+			if u := stored.findURR(testURRID); u == nil || !u.usage.quotaExhausted {
+				t.Error("the URR another PDR still measures lost its exhausted quota")
+			}
+		})
+	}
+}
+
+// storedQER is the session's QER qerID.
+func storedQER(t *testing.T, s PFCPSession, qerID uint32) qer {
+	t.Helper()
+
+	for _, q := range s.qers {
+		if q.qerID == qerID {
+			return q
+		}
+	}
+
+	t.Fatalf("the session holds no QER %d", qerID)
+
+	return qer{}
 }
 
 // An Update QER replaces the rule, open gates and all; a quota-closed gate stays

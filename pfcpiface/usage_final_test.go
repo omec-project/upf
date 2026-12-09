@@ -343,9 +343,10 @@ func TestAFailedReadIsNotSharedByADrain(t *testing.T) {
 	}
 }
 
-// A URR a modification leaves without a PDR -- its last PDR removed, or pointed at another
-// URR -- reports what it measured in the response with TERMR, and is kept with its
-// measurement reset (clauses 5.2.2.3.1 and 8.2.41).
+// A URR a modification leaves without a PDR -- its last PDR removed, pointed at another
+// URR, or told to stop applying URRs with a URR ID of length 0 (clause 5.6.3) -- reports
+// what it measured in the response with TERMR, and is kept with its measurement reset
+// (clauses 5.2.2.3.1 and 8.2.41).
 func TestAURRThatLosesItsLastPDRReportsItsFinalUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -361,6 +362,16 @@ func TestAURRThatLosesItsLastPDRReportsItsFinalUsage(t *testing.T) {
 			),
 			ie.NewFARID(downlinkFARID),
 			ie.NewURRID(idleURRID),
+		)}},
+		{"Update PDR with no URRs", []*ie.IE{ie.NewUpdatePDR(
+			ie.NewPDRID(downlinkPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceCore),
+				ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+			),
+			ie.NewFARID(downlinkFARID),
+			ie.New(ie.URRID, nil),
 		)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -454,6 +465,34 @@ func TestAURRAnotherNewPDRMeasuresDoesNotReport(t *testing.T) {
 	)
 	if len(smres.UsageReport) != 0 {
 		t.Fatalf("a URR a new PDR measures reported %d times", len(smres.UsageReport))
+	}
+
+	smres = rs.modify(t, ie.NewRemoveURR(ie.NewURRID(testURRID)))
+	if r := reportsByURR(t, smres.UsageReport)[testURRID]; len(r) != 1 || r[0].volume.TotalVolume != 2*mb {
+		t.Fatalf("the URR's removal reported %+v, expected the 2 MB", r)
+	}
+}
+
+// A URR ID of length 0 takes one PDR off a URR another PDR still measures: the URR is not
+// left without a PDR, so it does not report, and keeps its usage.
+func TestAURRAnotherPDRMeasuresIsNotReportedWhenOnePDRStopsApplyingIt(t *testing.T) {
+	rs := newFinalUsageSetup(t)
+
+	rs.modify(t, corePDR(secondPDRID, secondUEAddress, ie.NewURRID(testURRID)))
+	rs.reader.set(downlinkCounts(rs.localSEID, 2*mb))
+
+	smres := rs.modify(t, ie.NewUpdatePDR(
+		ie.NewPDRID(downlinkPDRID),
+		ie.NewPrecedence(establishedPrecedence),
+		ie.NewPDI(
+			ie.NewSourceInterface(ie.SrcInterfaceCore),
+			ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+		),
+		ie.NewFARID(downlinkFARID),
+		ie.New(ie.URRID, nil),
+	))
+	if len(smres.UsageReport) != 0 {
+		t.Fatalf("a URR another PDR measures reported %d times", len(smres.UsageReport))
 	}
 
 	smres = rs.modify(t, ie.NewRemoveURR(ie.NewURRID(testURRID)))

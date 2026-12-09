@@ -736,6 +736,14 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 		}
 
 		if x.Type == ie.URRID {
+			// A URR ID with a length of 0 in an Update PDR asks to stop applying URRs to
+			// the PDR (clause 5.6.3): the PDR's list is given, and empty. An Update PDR that
+			// names no URR ID keeps the URRs the PDR has, so only this IE clears them.
+			if len(x.Payload) == 0 && ie1.Type == ie.UpdatePDR {
+				p.hasURRIDs = true
+				continue
+			}
+
 			urrID, errRead := x.URRID()
 			if errRead != nil {
 				return fmt.Errorf("PDR URR ID: %w", errRead)
