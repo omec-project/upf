@@ -221,13 +221,13 @@ func setup(t *testing.T, configType uint32) {
 
 	upfConf := GetConfig(configType)
 	upfConf.N4Addr = localhostAltIP
-	pfcpAgent, err = pfcpiface.NewPFCPIface(upfConf)
+	pfcpAgent, err = pfcpiface.NewPFCPIface(upfConf, pfcpiface.NewBESS(net.JoinHostPort(localhostIP, "10514")))
 	if err != nil {
 		t.Fatalf("failed to create the PFCP agent: %v", err)
 	}
 
 	go func() {
-		if runErr := pfcpAgent.Run(); runErr != nil {
+		if runErr := pfcpAgent.Run(context.Background()); runErr != nil {
 			t.Errorf("PFCP agent: %v", runErr)
 		}
 	}()

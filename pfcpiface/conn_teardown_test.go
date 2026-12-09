@@ -82,7 +82,7 @@ func teardownConn(t *testing.T, pool *IPPool, sessions ...PFCPSession) *PFCPConn
 	return &PFCPConn{
 		Conn:           c,
 		store:          store,
-		upf:            &upf{datapath: &fakeDP{}, ippool: singlePool(pool)},
+		upf:            &upf{Datapath: &fakeDP{}, ippool: singlePool(pool)},
 		shutdown:       make(chan struct{}),
 		InstrumentPFCP: noopMetrics{},
 	}
@@ -211,7 +211,7 @@ func TestATeardownRemovalThatDidNotFinishIsRetried(t *testing.T) {
 
 	a, b := sessions[0].pdrs[0].ueAddress, sessions[1].pdrs[0].ueAddress
 	dp := &scriptedTeardownDP{finishes: map[uint32][]bool{a: {false, true}, b: {false, true}}}
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	pConn.executeShutdown()
 
@@ -240,7 +240,7 @@ func TestATeardownRemovalThatNeverFinishesHoldsOnlyItsOwnAddress(t *testing.T) {
 		stuck:   {false, false},
 		drained: {false, true},
 	}}
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	pConn.executeShutdown()
 
@@ -315,7 +315,7 @@ func TestTeardownRetriesRunTogether(t *testing.T) {
 
 	dp := &rendezvousTeardownDP{seen: map[uint32]int{}}
 	dp.arrived.Add(2)
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	pConn.executeShutdown()
 

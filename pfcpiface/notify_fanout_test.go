@@ -23,7 +23,7 @@ func notifyConn(t *testing.T, sessions SessionsStore) *PFCPConn {
 
 	t.Cleanup(func() { l.Close() }) //nolint:errcheck // test cleanup
 
-	return &PFCPConn{Conn: l, store: sessions, upf: &upf{datapath: &fakeDP{}}}
+	return &PFCPConn{Conn: l, store: sessions, upf: &upf{Datapath: &fakeDP{}}}
 }
 
 // A downlink data notification carries only an F-SEID, so the node has to offer it to

@@ -5,14 +5,21 @@
 package main
 
 import (
+	"context"
 	"flag"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/omec-project/upf-epc/pfcpiface"
 	"go.uber.org/zap/zapcore"
 )
 
-var configPath = flag.String("config", "upf.jsonc", "path to upf config")
+var (
+	configPath = flag.String("config", "upf.jsonc", "path to upf config")
+	bessAddr   = flag.String("bess", "localhost:10514", "BESS IP/port combo")
+)
 
 func main() {
 	// cmdline args
@@ -33,13 +40,17 @@ func main() {
 
 	logger.InitLog.Infof("%+v", conf)
 
-	pfcpi, err := pfcpiface.NewPFCPIface(conf)
+	pfcpi, err := pfcpiface.NewPFCPIface(conf, pfcpiface.NewBESS(*bessAddr))
 	if err != nil {
 		logger.InitLog.Fatalln("starting the PFCP agent:", err)
 	}
 
+	// The agent stops on SIGINT or SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// blocking
-	if err := pfcpi.Run(); err != nil {
+	if err := pfcpi.Run(ctx); err != nil {
 		logger.InitLog.Fatalln("PFCP agent:", err)
 	}
 }

@@ -46,7 +46,7 @@ func largeFlowMeasureRead(flows int) *pb.FlowMeasureReadResponse {
 // refused would lose that interval's usage counts. The agent takes one of 80,000
 // flows, which is over gRPC's 4 MiB default.
 func TestReadFlowMeasurementTakesLargeResponses(t *testing.T) {
-	rec := startRecordingBESS(t)
+	rec, addr := startRecordingBESS(t)
 
 	const flows = 80_000
 
@@ -62,7 +62,7 @@ func TestReadFlowMeasurementTakesLargeResponses(t *testing.T) {
 
 	rec.readResponse = data
 
-	b := &bess{}
+	b := &bess{addr: addr}
 	if setupErr := b.SetUpfInfo(&upf{}, &Conf{}); setupErr != nil {
 		t.Fatalf("SetUpfInfo: %v", setupErr)
 	}

@@ -327,7 +327,7 @@ func perDNNConn(t *testing.T) (*PFCPConn, *IPPools, *recordingDP, uint64) {
 	dp := &recordingDP{}
 	pConn := establishingConn(t, nil)
 	pConn.upf.ippool = pools
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	localSEID := establishStaticSession(t, pConn, corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
 	dp.calls = nil

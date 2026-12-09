@@ -663,7 +663,7 @@ func newQuotaSetup(t *testing.T, quota uint64) (*reportingSetup, *qerWritesDP) {
 
 	rs := newIdleReportingSetup(t)
 	dp := &qerWritesDP{}
-	rs.pConn.upf.datapath = dp
+	rs.pConn.upf.Datapath = dp
 
 	rs.localSEID = establishStaticSession(t, rs.pConn,
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewURRID(testURRID), ie.NewQERID(applicationQERID)),
@@ -908,7 +908,7 @@ func TestAMessageGateWriteThatDidNotFinishIsWrittenAgainAtTheNextPoll(t *testing
 		{"establishment", func(t *testing.T) (*reportingSetup, *qerWritesDP) {
 			rs := newIdleReportingSetup(t)
 			dp := &qerWritesDP{unfinished: true}
-			rs.pConn.upf.datapath = dp
+			rs.pConn.upf.Datapath = dp
 
 			rs.localSEID = establishStaticSession(t, rs.pConn,
 				corePDR(downlinkPDRID, firstUEAddress, ie.NewURRID(testURRID), ie.NewQERID(applicationQERID)),
@@ -1034,7 +1034,7 @@ func partialGateBatchSetup(t *testing.T) (*reportingSetup, *qerWritesDP) {
 
 	rs := newIdleReportingSetup(t)
 	dp := &qerWritesDP{firstGateTaken: true}
-	rs.pConn.upf.datapath = dp
+	rs.pConn.upf.Datapath = dp
 
 	// One URR measures both PDRs, so its quota closes both PDRs' QERs in one batch.
 	rs.localSEID = establishStaticSession(t, rs.pConn,
@@ -2110,7 +2110,7 @@ func TestAModificationRewritesWhatTheMarkingMoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rs := newIdleReportingSetup(t)
 			dp := &qerWritesDP{}
-			rs.pConn.upf.datapath = dp
+			rs.pConn.upf.Datapath = dp
 
 			rs.localSEID = establishStaticSession(t, rs.pConn,
 				corePDR(downlinkPDRID, firstUEAddress, append([]*ie.IE{ie.NewURRID(testURRID)}, qerIDs...)...),
@@ -2199,7 +2199,7 @@ func TestAQuotaClosedSessionQERTheMarkingReplacesIsNotWrittenOpenOverItsSuccesso
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newIdleReportingSetup(t)
 			dp := &qerWritesDP{}
-			rs.pConn.upf.datapath = dp
+			rs.pConn.upf.Datapath = dp
 
 			// The quota's PDR applies only the session QER, so the quota closes that QER.
 			rs.localSEID = establishStaticSession(t, rs.pConn,
@@ -2284,7 +2284,7 @@ func TestAQEROnlyOnePDRAppliesDoesNotBecomeTheSessionQER(t *testing.T) {
 
 	rs := newIdleReportingSetup(t)
 	dp := &qerWritesDP{}
-	rs.pConn.upf.datapath = dp
+	rs.pConn.upf.Datapath = dp
 
 	rs.localSEID = establishStaticSession(t, rs.pConn,
 		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(sessionQERID)),

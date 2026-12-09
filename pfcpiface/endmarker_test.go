@@ -18,25 +18,12 @@ import (
 var errSocketMissing = errors.New("connect: no such file or directory")
 
 // setUpfInfoWithoutDatapath runs SetUpfInfo against a BESS address nothing
-// listens on, so its datapath calls fail fast, with GTP-U path monitoring off as
-// in a freshly started agent. Exit runs when the test ends and waits for the End
-// Marker sender; the globals are put back after that.
-//
-// The tests that use it write the globals *bessIP and enableGtpuPathMonitoring,
-// so they must not run in parallel.
+// listens on, so its datapath calls fail fast. Exit runs when the test ends and
+// waits for the End Marker sender.
 func setUpfInfoWithoutDatapath(t *testing.T, b *bess, conf *Conf) {
 	t.Helper()
 
-	savedBessIP := *bessIP
-	savedPathMonitoring := enableGtpuPathMonitoring
-
-	t.Cleanup(func() {
-		*bessIP = savedBessIP
-		enableGtpuPathMonitoring = savedPathMonitoring
-	})
-
-	*bessIP = "127.0.0.1:1"
-	enableGtpuPathMonitoring = false
+	b.addr = "127.0.0.1:1"
 
 	if err := b.SetUpfInfo(&upf{}, conf); err != nil {
 		t.Fatalf("SetUpfInfo: %v", err)

@@ -110,7 +110,7 @@ func (uc *upfCollector) Describe(ch chan<- *prometheus.Desc) {
 
 // Collect writes all metrics to prometheus metric channel.
 func (uc *upfCollector) Collect(ch chan<- prometheus.Metric) {
-	m, ok := uc.upf.datapath.(upfMetricsReader)
+	m, ok := uc.upf.Datapath.(upfMetricsReader)
 	if !ok {
 		return
 	}
@@ -184,7 +184,7 @@ func (col PfcpNodeCollector) Collect(ch chan<- prometheus.Metric) {
 			return
 		}
 
-		reader, ok := col.node.upf.datapath.(sessionStatsReader)
+		reader, ok := col.node.upf.Datapath.(sessionStatsReader)
 		if !ok {
 			return
 		}
