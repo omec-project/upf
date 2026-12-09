@@ -4,6 +4,7 @@
 package pfcpiface
 
 import (
+	"context"
 	"time"
 
 	"github.com/omec-project/upf-epc/logger"
@@ -71,8 +72,9 @@ func (s simMode) enable() bool {
 }
 
 // sim creates or deletes s.MaxSessions simulated sessions, as mode says. It
-// returns an error, having sent nothing, if mode is neither.
-func (u *upf) sim(mode simMode, s *SimModeInfo) error {
+// returns an error, having sent nothing, if mode is neither, and stops with
+// ctx's error if ctx is cancelled first.
+func (u *upf) sim(ctx context.Context, mode simMode, s *SimModeInfo) error {
 	if !mode.create() && !mode.delete() {
 		return ErrUnsupported("simulate mode", mode.String())
 	}
@@ -90,6 +92,10 @@ func (u *upf) sim(mode simMode, s *SimModeInfo) error {
 	const ng4tMaxUeRan, ng4tMaxEnbRan = 500000, 80
 
 	for i := uint32(0); i < s.MaxSessions; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		// NG4T-based formula to calculate enodeB IP address against a given UE IP address
 		// il_trafficgen also uses the same scheme
 		// See SimuCPEnbv4Teid(...) in ngic code for more details

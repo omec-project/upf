@@ -65,7 +65,7 @@ func (s *interleaveStub) ModuleCommand(
 // two collections must not interleave.
 func TestSessionStatsCollectionsDoNotInterleave(t *testing.T) {
 	stub := &interleaveStub{}
-	node := &PFCPNode{upf: &upf{enableFlowMeasure: true, datapath: &bess{client: stub}}}
+	node := &PFCPNode{upf: &upf{enableFlowMeasure: true, Datapath: &bess{client: stub}}}
 	col := NewPFCPNodeCollector(node)
 
 	var wg sync.WaitGroup
@@ -73,7 +73,7 @@ func TestSessionStatsCollectionsDoNotInterleave(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			ch := make(chan prometheus.Metric, 64)
-			if err := node.upf.datapath.(*bess).SessionStats(col, ch); err != nil {
+			if err := node.upf.Datapath.(*bess).SessionStats(col, ch); err != nil {
 				t.Errorf("SessionStats: %v", err)
 			}
 		})

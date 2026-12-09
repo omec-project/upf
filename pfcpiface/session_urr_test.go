@@ -231,7 +231,7 @@ func TestARefusedModificationKeepsTheURRsItHad(t *testing.T) {
 // kept for its rules alone: it holds no URRs, so no usage is reported for it.
 func TestARejectedEstablishmentKeptForItsRollbackHoldsNoURRs(t *testing.T) {
 	pConn := reportingConn(t)
-	pConn.upf.datapath = &addRefusingDP{delFinishes: false}
+	pConn.upf.Datapath = &addRefusingDP{delFinishes: false}
 
 	_, err := pConn.handleSessionEstablishmentRequest(message.NewSessionEstablishmentRequest(0, 0, 0, 1, 0,
 		ie.NewNodeID("", "", testRemoteNodeID),
@@ -486,7 +486,7 @@ func TestARefusedModificationKeepsTheMeteringItWouldHaveStopped(t *testing.T) {
 	}
 
 	// The modification's second write is the removal.
-	pConn.upf.datapath = &refuseNthWriteDP{n: 2}
+	pConn.upf.Datapath = &refuseNthWriteDP{n: 2}
 	refuseModification(t, pConn, localSEID, ErrWriteToDatapath, ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID)))
 
 	stored := storedSession(t, pConn, localSEID)

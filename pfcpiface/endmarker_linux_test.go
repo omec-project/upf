@@ -64,7 +64,8 @@ func TestSetUpfInfoWithEndMarkerSocketAbsentAtStart(t *testing.T) {
 		},
 	}
 
-	rec := startRecordingBESS(t)
+	rec, addr := startRecordingBESS(t)
+	b.addr = addr
 
 	err := b.SetUpfInfo(&upf{}, &Conf{
 		EnableEndMarker:   true,

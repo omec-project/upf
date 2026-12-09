@@ -48,7 +48,7 @@ func deletionConn(t *testing.T) (*PFCPConn, *unfinishingDP, uint64) {
 		corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
 
 	dp := &unfinishingDP{}
-	pConn.upf.datapath = dp
+	pConn.upf.Datapath = dp
 
 	return pConn, dp, localSEID
 }
@@ -180,7 +180,7 @@ func TestADeletionTheDatapathRefusedKeepsTheSession(t *testing.T) {
 	localSEID := establishStaticSession(t, pConn,
 		corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
 
-	pConn.upf.datapath = &refusingDP{}
+	pConn.upf.Datapath = &refusingDP{}
 
 	rsp, err := pConn.handleSessionDeletionRequest(
 		message.NewSessionDeletionRequest(0, 0, localSEID, 3, 0))

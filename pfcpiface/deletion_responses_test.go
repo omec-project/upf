@@ -78,7 +78,7 @@ func TestARefusedDeletionIsNotReplayed(t *testing.T) {
 		t.Fatal("a deletion the datapath did not finish was answered as done")
 	}
 
-	pConn.upf.datapath = &fakeDP{} // the datapath recovers
+	pConn.upf.Datapath = &fakeDP{} // the datapath recovers
 
 	rsp, err := pConn.handleSessionDeletionRequest(
 		message.NewSessionDeletionRequest(0, 0, localSEID, 3, 0))

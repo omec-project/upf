@@ -136,14 +136,14 @@ func TestARefusedDeletionKeepsTheUsageForTheRetry(t *testing.T) {
 	rs := newFinalUsageSetup(t)
 
 	rs.reader.set(downlinkCounts(rs.localSEID, 2*mb))
-	rs.pConn.upf.datapath = &refusingDeleteDP{}
+	rs.pConn.upf.Datapath = &refusingDeleteDP{}
 
 	if _, err := rs.pConn.handleSessionDeletionRequest(
 		message.NewSessionDeletionRequest(0, 0, rs.localSEID, 2, 0)); err == nil {
 		t.Fatal("the deletion was accepted, so this test proves nothing")
 	}
 
-	rs.pConn.upf.datapath = &fakeDP{}
+	rs.pConn.upf.Datapath = &fakeDP{}
 
 	got := reportsByURR(t, rs.deleteSession(t, 3).UsageReport)
 	if m := got[testURRID]; len(m) != 1 || m[0].volume.TotalVolume != 2*mb || m[0].seq != 0 {
@@ -429,11 +429,11 @@ func TestARefusedModificationKeepsTheUsageOfAURRThatWouldLoseItsLastPDR(t *testi
 	rs.reader.set(downlinkCounts(rs.localSEID, 2*mb))
 
 	// The modification's second write is the removal.
-	rs.pConn.upf.datapath = &refuseNthWriteDP{n: 2}
+	rs.pConn.upf.Datapath = &refuseNthWriteDP{n: 2}
 	refuseModification(t, rs.pConn, rs.localSEID, ErrWriteToDatapath,
 		ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID)))
 
-	rs.pConn.upf.datapath = &fakeDP{}
+	rs.pConn.upf.Datapath = &fakeDP{}
 
 	smres := rs.modify(t, ie.NewRemovePDR(ie.NewPDRID(downlinkPDRID)))
 	if r := reportsByURR(t, smres.UsageReport)[testURRID]; len(r) != 1 || r[0].volume.TotalVolume != 2*mb {

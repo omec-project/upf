@@ -44,10 +44,10 @@ func monitoredNode(t *testing.T, interval time.Duration) (*PFCPNode, *usageMonit
 	commands := &atomic.Int32{}
 	node := newSessionStatsNode(t, flowMeasureStub{})
 	node.ctx = context.Background()
-	node.upf.datapath = &bess{client: countingStub{commands: commands}}
+	node.upf.Datapath = &bess{client: countingStub{commands: commands}}
 	node.upf.enableUsageReporting = true
 
-	reader, ok := node.upf.datapath.(usageReader)
+	reader, ok := node.upf.Datapath.(usageReader)
 	if !ok {
 		t.Fatal("the bess datapath does not read usage counters")
 	}
@@ -242,18 +242,18 @@ func TestThePollerReadsEachIntervalUntilTheNodeStops(t *testing.T) {
 }
 
 func TestTheNodeReadsUsageOnlyWhenItCan(t *testing.T) {
-	off := &PFCPNode{upf: &upf{datapath: &bess{}}}
+	off := &PFCPNode{upf: &upf{Datapath: &bess{}}}
 	if usageMonitorFor(off) != nil {
 		t.Fatal("a usage monitor was created with usage reporting off")
 	}
 
-	on := &PFCPNode{upf: &upf{datapath: &bess{}, enableUsageReporting: true, urrPollInterval: time.Second}}
+	on := &PFCPNode{upf: &upf{Datapath: &bess{}, enableUsageReporting: true, urrPollInterval: time.Second}}
 	if m := usageMonitorFor(on); m == nil || m.interval != time.Second {
 		t.Fatal("no usage monitor polling every urr_poll_interval was created for a datapath that reads usage")
 	}
 
 	// URRs accepted on a datapath that cannot read their usage would never be reported.
-	cannot := &PFCPNode{upf: &upf{datapath: &fakeDP{}, enableUsageReporting: true, urrPollInterval: time.Second}}
+	cannot := &PFCPNode{upf: &upf{Datapath: &fakeDP{}, enableUsageReporting: true, urrPollInterval: time.Second}}
 	if usageMonitorFor(cannot) != nil || cannot.upf.enableUsageReporting {
 		t.Fatal("usage reporting stayed on for a datapath that cannot read the usage counters")
 	}

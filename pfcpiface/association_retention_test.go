@@ -42,7 +42,7 @@ func TestPSREIIsSetOnlyForARetentionRequestThatReplacesAnAssociation(t *testing.
 				t.Fatalf("failed to connect udp socket: %v", err)
 			}
 			t.Cleanup(func() { c.Close() })
-			p := &PFCPConn{Conn: c, upf: &upf{datapath: &fakeDP{}}}
+			p := &PFCPConn{Conn: c, upf: &upf{Datapath: &fakeDP{}}}
 			p.nodeID.localIE = ie.NewNodeID("", "", "upf")
 			if tc.existing {
 				p.ts.remote = time.Now().Add(-time.Hour)
