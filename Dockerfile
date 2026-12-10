@@ -3,7 +3,7 @@
 # Copyright 2019-present Intel Corporation
 
 # Stage builder: install BESS build dependencies from the imported source tree
-FROM ubuntu:26.04@sha256:f3d28607ddd78734bb7f71f117f3c6706c666b8b76cbff7c9ff6e5718d46ff64 AS builder
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -105,7 +105,7 @@ RUN mkdir -p /staging/lib && \
     ls -la /staging/opt/bess/lib/dpdk-pmds/
 
 # Stage bess: creates the runtime image of BESS
-FROM ubuntu:26.04@sha256:f3d28607ddd78734bb7f71f117f3c6706c666b8b76cbff7c9ff6e5718d46ff64 AS bess
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS bess
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -184,7 +184,7 @@ ENTRYPOINT ["bessd", "-f"]
 
 # Stage protoc-go: pinned Protocol Buffers compiler for Go binding generation.
 # BESS itself continues to build with Ubuntu's system protoc from bess-build.
-FROM ubuntu:26.04@sha256:f3d28607ddd78734bb7f71f117f3c6706c666b8b76cbff7c9ff6e5718d46ff64 AS protoc-go
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS protoc-go
 ARG TARGETARCH
 ARG PROTOC_RELEASE=33.0
 ARG PROTOC_CLI_VERSION=33.0
