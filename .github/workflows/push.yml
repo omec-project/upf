@@ -15,7 +15,7 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    uses: omec-project/.github/.github/workflows/tag-github.yml@b019bc531fb4ba8fae85545301000b5967f2acd5 # v0.1.6
+    uses: omec-project/.github/.github/workflows/tag-github.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     secrets: inherit
   release-image:
     needs: tag-github
@@ -25,7 +25,7 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    uses: omec-project/.github/.github/workflows/upf-release-image.yml@b019bc531fb4ba8fae85545301000b5967f2acd5 # v0.1.6
+    uses: omec-project/.github/.github/workflows/upf-release-image.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     with:
       branch_name: ${{ github.ref }}
       changed: ${{ needs.tag-github.outputs.changed }}
@@ -38,7 +38,7 @@ jobs:
       pull-requests: write
       actions: read
       id-token: write
-    uses: omec-project/.github/.github/workflows/update-version.yml@b019bc531fb4ba8fae85545301000b5967f2acd5 # v0.1.6
+    uses: omec-project/.github/.github/workflows/update-version.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     with:
       changed: ${{ needs.tag-github.outputs.changed }}
       version: ${{ needs.tag-github.outputs.version }}
@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: omec-project/.github/.github/workflows/sbom-source.yml@b019bc531fb4ba8fae85545301000b5967f2acd5 # v0.1.6
+    uses: omec-project/.github/.github/workflows/sbom-source.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     with:
       changed: ${{ needs.tag-github.outputs.changed }}
       branch_name: ${{ github.ref }}
@@ -61,7 +61,7 @@ jobs:
       contents: read
       actions: read
       security-events: write # Required for SARIF upload to Code Scanning
-    uses: omec-project/.github/.github/workflows/grype-scan.yml@b019bc531fb4ba8fae85545301000b5967f2acd5 # v0.1.6
+    uses: omec-project/.github/.github/workflows/grype-scan.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     with:
       changed: ${{ needs.tag-github.outputs.changed }}
       artifact_name: ${{ github.event.repository.name }}-${{ needs.tag-github.outputs.version }}.spdx.json
