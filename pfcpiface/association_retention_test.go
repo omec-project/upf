@@ -17,6 +17,9 @@ import (
 // re-association, so it is set exactly when there was an earlier association to keep them from and
 // the request asked: setting it otherwise tells the CP function it may act on sessions this UPF
 // never had.
+// testSMFNodeID is the node ID the association tests' control plane associates with.
+const testSMFNodeID = "smf"
+
 func TestPSREIIsSetOnlyForARetentionRequestThatReplacesAnAssociation(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -46,13 +49,13 @@ func TestPSREIIsSetOnlyForARetentionRequestThatReplacesAnAssociation(t *testing.
 			p.nodeID.localIE = ie.NewNodeID("", "", "upf")
 			if tc.existing {
 				p.ts.remote = time.Now().Add(-time.Hour)
-				p.nodeID.remote = "smf"
+				p.nodeID.remote = testSMFNodeID
 				if tc.otherNode {
 					p.nodeID.remote = "another-smf"
 				}
 			}
 
-			ies := []*ie.IE{ie.NewNodeID("", "", "smf"), ie.NewRecoveryTimeStamp(time.Now())}
+			ies := []*ie.IE{ie.NewNodeID("", "", testSMFNodeID), ie.NewRecoveryTimeStamp(time.Now())}
 			if tc.retention {
 				ies = append(ies, ie.NewPFCPSessionRetentionInformation(nil))
 			}
@@ -90,8 +93,8 @@ func TestAnAssociationFromAnotherOrRestartedPeerForgetsKeptResponses(t *testing.
 		ts     time.Time
 		forget bool
 	}{
-		{"same peer, same recovery time stamp", "smf", started, false},
-		{"same peer, restarted", "smf", started.Add(time.Minute), true},
+		{"same peer, same recovery time stamp", testSMFNodeID, started, false},
+		{"same peer, restarted", testSMFNodeID, started.Add(time.Minute), true},
 		{"another node", "another-smf", started, true},
 	} {
 		for _, side := range []string{"request", "response"} {
@@ -108,7 +111,7 @@ func TestAnAssociationFromAnotherOrRestartedPeerForgetsKeptResponses(t *testing.
 				t.Cleanup(func() { c.Close() })
 				p := &PFCPConn{Conn: c, upf: &upf{Datapath: &fakeDP{}}}
 				p.nodeID.localIE = ie.NewNodeID("", "", "upf")
-				p.nodeID.remote = "smf"
+				p.nodeID.remote = testSMFNodeID
 				p.ts.remote = started
 				answer := message.NewSessionModificationResponse(0, 0, 0, 2, 0)
 				p.responses.put(key, answer, time.Now())
