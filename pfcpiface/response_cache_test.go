@@ -97,28 +97,28 @@ func TestARefusedDeletionIsNotReplayed(t *testing.T) {
 }
 
 func TestADeletionResponseIsKeptForTheRetentionPeriod(t *testing.T) {
-	var c deletionResponses
+	var c responseCache
 
 	start := time.Now()
-	first := deletionKey{localSEID: 1, seq: 1}
+	first := responseKey{msgType: message.MsgTypeSessionDeletionRequest, localSEID: 1, seq: 1}
 	rsp := message.NewSessionDeletionResponse(0, 0, 0, 1, 0)
 
 	c.put(first, rsp, start)
 
 	// However many deletions follow, as many as a mass release brings.
 	for seq := range uint32(10000) {
-		c.put(deletionKey{localSEID: 2, seq: seq}, rsp, start.Add(time.Second))
+		c.put(responseKey{msgType: message.MsgTypeSessionDeletionRequest, localSEID: 2, seq: seq}, rsp, start.Add(time.Second))
 	}
 
-	if _, ok := c.get(first, start.Add(deletionResponseRetention-time.Millisecond)); !ok {
+	if _, ok := c.get(first, start.Add(responseRetention-time.Millisecond)); !ok {
 		t.Fatal("a response is dropped before the retention period ends")
 	}
 
-	if _, ok := c.get(first, start.Add(deletionResponseRetention)); ok {
+	if _, ok := c.get(first, start.Add(responseRetention)); ok {
 		t.Fatal("a response is kept past the retention period")
 	}
 
-	c.put(deletionKey{localSEID: 3, seq: 1}, rsp, start.Add(deletionResponseRetention+time.Second))
+	c.put(responseKey{msgType: message.MsgTypeSessionDeletionRequest, localSEID: 3, seq: 1}, rsp, start.Add(responseRetention+time.Second))
 
 	if len(c.byKey) != 1 || len(c.order) != 1 {
 		t.Fatalf("%d responses are kept past the retention period, expected only the last one",

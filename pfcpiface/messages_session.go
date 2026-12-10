@@ -375,6 +375,32 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		}
 	}()
 
+	smreq, ok := msg.(*message.SessionModificationRequest)
+	if !ok {
+		return nil, errUnmarshal(errMsgUnexpectedType)
+	}
+
+	// A retransmission of a request this association accepted is answered with its
+	// response, before the usage read below: handled again, it would meet the session it
+	// already modified, and the read can take long enough for the control plane to
+	// retransmit again.
+	retransmission := responseKey{
+		msgType:   message.MsgTypeSessionModificationRequest,
+		localSEID: smreq.SEID(),
+		seq:       smreq.SequenceNumber,
+	}
+
+	pConn.sessionsMu.Lock()
+	rsp, answered := pConn.responses.get(retransmission, time.Now())
+	pConn.sessionsMu.Unlock()
+
+	if answered {
+		logger.PfcpLog.Debugln("answering a retransmitted Session Modification Request for session",
+			retransmission.localSEID, "with its response")
+
+		return rsp, nil
+	}
+
 	// Usage is credited to URRs through the PDRs that measure them. A message that
 	// removes a URR, or leaves one without a PDR, reports its usage in the response, and
 	// one that removes or updates a PDR changes which URR the PDR's traffic is credited
@@ -383,20 +409,14 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 	// every session, under each association's sessionsMu, so it is done before this
 	// one's is taken. The session is looked up without the lock only to skip the read when
 	// it has no URRs.
-	if r, ok := msg.(*message.SessionModificationRequest); ok && upf.enableUsageReporting &&
-		len(r.RemoveURR)+len(r.RemovePDR)+len(r.UpdatePDR) > 0 {
-		if s, held := pConn.store.GetSession(r.SEID()); held && len(s.urrs) > 0 {
+	if upf.enableUsageReporting && len(smreq.RemoveURR)+len(smreq.RemovePDR)+len(smreq.UpdatePDR) > 0 {
+		if s, held := pConn.store.GetSession(smreq.SEID()); held && len(s.urrs) > 0 {
 			pConn.drainUsage()
 		}
 	}
 
 	pConn.sessionsMu.Lock()
 	defer pConn.sessionsMu.Unlock()
-
-	smreq, ok := msg.(*message.SessionModificationRequest)
-	if !ok {
-		return nil, errUnmarshal(errMsgUnexpectedType)
-	}
 
 	var remoteSEID uint64
 
@@ -916,6 +936,8 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		smres.UsageReport = append(smres.UsageReport, r.inSessionModificationResponse())
 	}
 
+	pConn.responses.put(retransmission, smres, time.Now())
+
 	return smres, nil
 }
 
@@ -941,8 +963,12 @@ func (pConn *PFCPConn) handleSessionDeletionRequest(msg message.Message) (messag
 	}
 
 	// A retransmission of a request this association answered: the session is gone.
-	deletion := deletionKey{localSEID: sdreq.SEID(), seq: sdreq.SequenceNumber}
-	if rsp, answered := pConn.deletions.get(deletion, time.Now()); answered {
+	deletion := responseKey{
+		msgType:   message.MsgTypeSessionDeletionRequest,
+		localSEID: sdreq.SEID(),
+		seq:       sdreq.SequenceNumber,
+	}
+	if rsp, answered := pConn.responses.get(deletion, time.Now()); answered {
 		logger.PfcpLog.Debugln("answering a retransmitted Session Deletion Request for session",
 			deletion.localSEID, "with its response")
 
@@ -1051,7 +1077,7 @@ func (pConn *PFCPConn) handleSessionDeletionRequest(msg message.Message) (messag
 		smres.UsageReport = append(smres.UsageReport, r.inSessionDeletionResponse())
 	}
 
-	pConn.deletions.put(deletion, smres, time.Now())
+	pConn.responses.put(deletion, smres, time.Now())
 
 	return smres, nil
 }

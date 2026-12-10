@@ -322,7 +322,7 @@ func TestAModificationWithAnInvalidQERNamesTheOffendingIE(t *testing.T) {
 				corePDR(downlinkPDRID, firstUEAddress), downlinkFAR())
 
 			rsp, err := pConn.handleSessionModificationRequest(
-				message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, tc.qer))
+				message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0, tc.qer))
 			if err == nil {
 				t.Fatal("the modification was accepted")
 			}
@@ -373,7 +373,7 @@ func TestAnUpdateQERRaisingTheMBRKeepsClosedGatesClosed(t *testing.T) {
 	)
 
 	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
-		0, 0, localSEID, 2, 0,
+		0, 0, localSEID, nextTestSeq(), 0,
 		ie.NewUpdateQER(ie.NewQERID(applicationQERID), ie.NewMBR(higherMBR, higherMBR))))
 	if err != nil {
 		t.Fatalf("modification refused: %v", err)

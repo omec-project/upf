@@ -6,6 +6,7 @@ package pfcpiface
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/wmnsk/go-pfcp/ie"
@@ -192,7 +193,11 @@ func (pConn *PFCPConn) handleAssociationSetupRequest(msg message.Message) (messa
 		asres.PFCPASRspFlags = ie.NewPFCPASRspFlags(psrei)
 	}
 
-	if pConn.ts.remote.IsZero() {
+	pConn.forgetResponsesToAnotherPeer(nodeID, ts)
+
+	// Another node's recovery time stamp is its own, even if older than the last node's:
+	// a restart of this node is then measured against it.
+	if pConn.ts.remote.IsZero() || nodeID != pConn.nodeID.remote {
 		pConn.ts.remote = ts
 		logger.PfcpLog.Infoln("association Setup Request from", addr,
 			"with recovery timestamp:", ts)
@@ -210,6 +215,23 @@ func (pConn *PFCPConn) handleAssociationSetupRequest(msg message.Message) (messa
 		"local:", pConn.nodeID.local, "remote:", pConn.nodeID.remote)
 
 	return asres, nil
+}
+
+// forgetResponsesToAnotherPeer drops the responses kept for retransmitted requests when
+// an association is with another node ID than the connection's, or with the same node
+// after a restart (a newer recovery time stamp). A peer numbers its requests from its own
+// start, so its first requests can repeat the sequence numbers of ones answered before,
+// for sessions the connection kept; answered from the cache, such a request would be
+// reported accepted without being applied. Re-associating without a restart keeps them:
+// the peer may still retransmit a request it sent before.
+func (pConn *PFCPConn) forgetResponsesToAnotherPeer(nodeID string, ts time.Time) {
+	if nodeID == pConn.nodeID.remote && !ts.After(pConn.ts.remote) {
+		return
+	}
+
+	pConn.sessionsMu.Lock()
+	pConn.responses = responseCache{}
+	pConn.sessionsMu.Unlock()
 }
 
 func (pConn *PFCPConn) handleAssociationSetupResponse(msg message.Message) error {
@@ -251,7 +273,11 @@ func (pConn *PFCPConn) handleAssociationSetupResponse(msg message.Message) error
 		return errUnmarshal(err)
 	}
 
-	if pConn.ts.remote.IsZero() {
+	pConn.forgetResponsesToAnotherPeer(nodeID, ts)
+
+	// Another node's recovery time stamp is its own, even if older than the last node's:
+	// a restart of this node is then measured against it.
+	if pConn.ts.remote.IsZero() || nodeID != pConn.nodeID.remote {
 		pConn.ts.remote = ts
 		logger.PfcpLog.Infoln(msgAssociationSetupResponseFrom, addr,
 			"with recovery timestamp:", ts)

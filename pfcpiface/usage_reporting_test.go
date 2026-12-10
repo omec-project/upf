@@ -564,7 +564,7 @@ func TestAReportGoesToTheCPSEIDAModificationSetAfterItWasQueued(t *testing.T) {
 	const movedSEID = testRemoteSEID + 1
 
 	if _, err := rs.pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, rs.localSEID, 2, 0,
+		message.NewSessionModificationRequest(0, 0, rs.localSEID, nextTestSeq(), 0,
 			ie.NewFSEID(movedSEID, net.ParseIP("127.0.0.1"), nil))); err != nil {
 		t.Fatalf("modification refused: %v", err)
 	}

@@ -258,7 +258,7 @@ func TestASessionMessageAfterTeardownBeganChangesNothing(t *testing.T) {
 	}
 
 	rsp, err = pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, localSEID, 2, 0,
+		message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0,
 			ie.NewUpdateFAR(ie.NewFARID(downlinkFARID), ie.NewApplyAction(ActionDrop))))
 	assertReleasing("modification", err)
 

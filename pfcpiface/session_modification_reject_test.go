@@ -98,7 +98,7 @@ func refuseModification(t *testing.T, pConn *PFCPConn, localSEID uint64, at erro
 	t.Helper()
 
 	rsp, refusal := pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, ies...))
+		message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0, ies...))
 	if refusal == nil {
 		t.Fatal("the modification was accepted, so this test proves nothing")
 	}
@@ -307,7 +307,7 @@ func refuseUnknownRule(t *testing.T, pConn *PFCPConn, localSEID uint64, ruleType
 	t.Helper()
 
 	rsp, err := pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, localSEID, 2, 0, ies...))
+		message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0, ies...))
 	if !errors.Is(err, errNotFound) {
 		t.Fatalf("the modification was answered with %v, expected a refusal of the unknown rule", err)
 	}

@@ -543,7 +543,7 @@ func TestAPDRTheDatapathCannotProgramIsRefusedBeforeItIsWritten(t *testing.T) {
 	pConn.appPFDs = bothRangesPFDs()
 
 	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
-		0, 0, localSEID, 2, 0,
+		0, 0, localSEID, nextTestSeq(), 0,
 		ie.NewCreatePDR(
 			ie.NewPDRID(secondPDRID),
 			ie.NewPrecedence(establishedPrecedence),

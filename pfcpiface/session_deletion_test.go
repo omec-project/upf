@@ -134,7 +134,7 @@ func TestAModificationWhoseRemovalDidNotFinishIsNotRolledBack(t *testing.T) {
 	pConn, dp, localSEID := deletionConn(t)
 
 	rsp, err := pConn.handleSessionModificationRequest(
-		message.NewSessionModificationRequest(0, 0, localSEID, 2, 0,
+		message.NewSessionModificationRequest(0, 0, localSEID, nextTestSeq(), 0,
 			ie.NewRemoveFAR(ie.NewFARID(downlinkFARID))))
 	if err != nil {
 		t.Fatalf("a modification whose removal did not finish was refused: %v", err)
