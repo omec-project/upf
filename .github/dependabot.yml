@@ -104,3 +104,6 @@ updates:
       pre-commit-hooks:
         patterns:
           - "*"
+    ignore:
+      # lychee tags releases as lychee-vX.Y.Z
+      - dependency-name: "https://github.com/lycheeverse/lychee"
