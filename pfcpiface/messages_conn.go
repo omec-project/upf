@@ -195,7 +195,9 @@ func (pConn *PFCPConn) handleAssociationSetupRequest(msg message.Message) (messa
 
 	pConn.forgetResponsesToAnotherPeer(nodeID, ts)
 
-	if pConn.ts.remote.IsZero() {
+	// Another node's recovery time stamp is its own, even if older than the last node's:
+	// a restart of this node is then measured against it.
+	if pConn.ts.remote.IsZero() || nodeID != pConn.nodeID.remote {
 		pConn.ts.remote = ts
 		logger.PfcpLog.Infoln("association Setup Request from", addr,
 			"with recovery timestamp:", ts)
@@ -273,7 +275,9 @@ func (pConn *PFCPConn) handleAssociationSetupResponse(msg message.Message) error
 
 	pConn.forgetResponsesToAnotherPeer(nodeID, ts)
 
-	if pConn.ts.remote.IsZero() {
+	// Another node's recovery time stamp is its own, even if older than the last node's:
+	// a restart of this node is then measured against it.
+	if pConn.ts.remote.IsZero() || nodeID != pConn.nodeID.remote {
 		pConn.ts.remote = ts
 		logger.PfcpLog.Infoln(msgAssociationSetupResponseFrom, addr,
 			"with recovery timestamp:", ts)
