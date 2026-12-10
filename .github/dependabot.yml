@@ -34,6 +34,11 @@ updates:
       omec-project:
         patterns:
           - "github.com/omec-project/*"
+      go-deps:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "github.com/omec-project/*"
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
