@@ -79,7 +79,8 @@ type PFCPConn struct {
 	sessionsMu sync.Mutex
 
 	// responses answers a retransmitted Session Deletion or Modification Request.
-	// Under sessionsMu; it lasts as long as the connection, across re-associations.
+	// Under sessionsMu; it lasts across re-associations with the same peer, and is emptied
+	// when another node or a restarted one associates (forgetResponsesToAnotherPeer).
 	responses responseCache
 }
 

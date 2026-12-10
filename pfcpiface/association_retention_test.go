@@ -74,3 +74,61 @@ func TestPSREIIsSetOnlyForARetentionRequestThatReplacesAnAssociation(t *testing.
 		})
 	}
 }
+
+// A peer numbers its requests from its own start. After another node associates on the
+// connection, or the same one after a restart, a request can repeat the sequence number of
+// one answered before, and answered from the cache it would be reported accepted without
+// being applied. So those associations drop the kept responses; one from the same peer
+// without a restart keeps them, for the requests it may still retransmit.
+func TestAnAssociationFromAnotherOrRestartedPeerForgetsKeptResponses(t *testing.T) {
+	started := time.Now().Add(-time.Hour)
+	key := responseKey{msgType: message.MsgTypeSessionModificationRequest, localSEID: 1, seq: 2}
+
+	for _, tc := range []struct {
+		name   string
+		node   string
+		ts     time.Time
+		forget bool
+	}{
+		{"same peer, same recovery time stamp", "smf", started, false},
+		{"same peer, restarted", "smf", started.Add(time.Minute), true},
+		{"another node", "another-smf", started, true},
+	} {
+		for _, side := range []string{"request", "response"} {
+			t.Run(tc.name+", "+side, func(t *testing.T) {
+				smf, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+				if err != nil {
+					t.Fatalf("failed to create udp socket: %v", err)
+				}
+				t.Cleanup(func() { smf.Close() })
+				c, err := net.DialUDP("udp", nil, smf.LocalAddr().(*net.UDPAddr))
+				if err != nil {
+					t.Fatalf("failed to connect udp socket: %v", err)
+				}
+				t.Cleanup(func() { c.Close() })
+				p := &PFCPConn{Conn: c, upf: &upf{Datapath: &fakeDP{}}}
+				p.nodeID.localIE = ie.NewNodeID("", "", "upf")
+				p.nodeID.remote = "smf"
+				p.ts.remote = started
+				answer := message.NewSessionModificationResponse(0, 0, 0, 2, 0)
+				p.responses.put(key, answer, time.Now())
+
+				ies := []*ie.IE{ie.NewNodeID("", "", tc.node), ie.NewRecoveryTimeStamp(tc.ts)}
+				if side == "request" {
+					_, err = p.handleAssociationSetupRequest(message.NewAssociationSetupRequest(1, ies...))
+				} else {
+					ies = append(ies, ie.NewCause(ie.CauseRequestAccepted))
+					err = p.handleAssociationSetupResponse(message.NewAssociationSetupResponse(1, ies...))
+				}
+				if err != nil {
+					t.Fatalf("the association was not set up: %v", err)
+				}
+
+				_, kept := p.responses.get(key, time.Now())
+				if kept == tc.forget {
+					t.Errorf("the kept response is still held: %v, want %v", kept, !tc.forget)
+				}
+			})
+		}
+	}
+}
