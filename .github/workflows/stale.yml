@@ -15,7 +15,7 @@ jobs:
       pull-requests: write
       contents: read
       actions: write
-    uses: omec-project/.github/.github/workflows/stale-issue.yml@b019bc531fb4ba8fae85545301000b5967f2acd5 # v0.1.6
+    uses: omec-project/.github/.github/workflows/stale-issue.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     with:
       days_before_stale: 120
       days_before_close: 15
