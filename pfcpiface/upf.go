@@ -66,6 +66,10 @@ type upf struct {
 	// urrPollInterval.
 	enableUsageReporting bool
 	urrPollInterval      time.Duration
+
+	// datapathSetUp says start has begun setting the datapath up, so release has
+	// something to release.
+	datapathSetUp bool
 }
 
 // to be replaced with go-pfcp structs
@@ -181,29 +185,14 @@ func resolveNodeID(ctx context.Context, nodeID string) (string, error) {
 	return "", fmt.Errorf("resolving node ID %s: %w", nodeID, err)
 }
 
+// NewUPF builds the UPF that conf describes, programming fp. It checks the
+// configuration but doesn't reach outside the process: start resolves the node
+// ID, reads the interfaces' addresses and sets the datapath up.
 func NewUPF(conf *Conf, fp Datapath) (*upf, error) {
-	var err error
-
 	// LoadConfigFile has already migrated a configuration read from disk; one built in
 	// code may still carry the legacy ue_ip_pool.
-	if err = migrateLegacyUEIPPool(conf); err != nil {
+	if err := migrateLegacyUEIPPool(conf); err != nil {
 		return nil, err
-	}
-
-	nodeID := conf.CPIface.NodeID
-	if conf.CPIface.UseFQDN && nodeID == "" {
-		nodeID, err = fqdnHostname()
-		if err != nil {
-			return nil, fmt.Errorf("getting hostname: %w", err)
-		}
-	}
-
-	// TODO: Delete this once CI config is fixed
-	if nodeID != "" {
-		nodeID, err = resolveNodeID(context.Background(), nodeID)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	u := &upf{
@@ -213,7 +202,6 @@ func NewUPF(conf *Conf, fp Datapath) (*upf, error) {
 		enableGtpuMonitor: conf.EnableGtpuPathMonitoring,
 		accessIface:       conf.AccessIface.IfName,
 		coreIface:         conf.CoreIface.IfName,
-		nodeID:            nodeID,
 		Datapath:          fp,
 		dnn:               conf.CPIface.Dnn,
 		peers:             conf.CPIface.Peers,
@@ -228,31 +216,40 @@ func NewUPF(conf *Conf, fp Datapath) (*upf, error) {
 		urrPollInterval:      urrPollIntervalDefault,
 	}
 
-	if err := setupPeersAndInterfaces(u, conf); err != nil {
-		return nil, err
-	}
+	setupPeers(u, conf)
 
 	if err := initTimersAndIPPool(u, conf); err != nil {
 		return nil, err
 	}
 
-	if err := u.SetUpfInfo(u, conf); err != nil {
-		return nil, fmt.Errorf("setting up the datapath: %w", err)
-	}
-
 	return u, nil
 }
 
-func setupPeersAndInterfaces(u *upf, conf *Conf) error {
-	var err error
-	if len(conf.CPIface.Peers) > 0 {
-		u.peers = make([]string, len(conf.CPIface.Peers))
-		nc := copy(u.peers, conf.CPIface.Peers)
+// start does the UPF's runtime initialization, the part that reaches outside the
+// process: it resolves the node ID, reads the access and core interfaces'
+// addresses and sets the datapath up, in that order. Cancelling ctx stops the
+// node ID lookup. Once start has begun setting the datapath up, release
+// releases it, even if the setup failed partway.
+func (u *upf) start(ctx context.Context, conf *Conf) error {
+	nodeID := conf.CPIface.NodeID
 
-		if nc == 0 {
-			logger.PfcpLog.Warnln("failed to parse cpiface peers, PFCP Agent will not initiate connection to N4 peers.")
+	var err error
+	if conf.CPIface.UseFQDN && nodeID == "" {
+		nodeID, err = fqdnHostname()
+		if err != nil {
+			return fmt.Errorf("getting hostname: %w", err)
 		}
 	}
+
+	// TODO: Delete this once CI config is fixed
+	if nodeID != "" {
+		nodeID, err = resolveNodeID(ctx, nodeID)
+		if err != nil {
+			return err
+		}
+	}
+
+	u.nodeID = nodeID
 
 	u.accessIP, err = GetUnicastAddressFromInterface(conf.AccessIface.IfName)
 	if err != nil {
@@ -264,7 +261,32 @@ func setupPeersAndInterfaces(u *upf, conf *Conf) error {
 		return fmt.Errorf("getting unicast address for core interface %q: %w", conf.CoreIface.IfName, err)
 	}
 
+	// A setup that fails can still have started something, such as a listener.
+	u.datapathSetUp = true
+
+	if err := u.SetUpfInfo(u, conf); err != nil {
+		return fmt.Errorf("setting up the datapath: %w", err)
+	}
+
 	return nil
+}
+
+// release releases the datapath, if start began setting it up.
+func (u *upf) release() {
+	if u.datapathSetUp {
+		u.Exit()
+	}
+}
+
+func setupPeers(u *upf, conf *Conf) {
+	if len(conf.CPIface.Peers) > 0 {
+		u.peers = make([]string, len(conf.CPIface.Peers))
+		nc := copy(u.peers, conf.CPIface.Peers)
+
+		if nc == 0 {
+			logger.PfcpLog.Warnln("failed to parse cpiface peers, PFCP Agent will not initiate connection to N4 peers.")
+		}
+	}
 }
 
 func initTimersAndIPPool(u *upf, conf *Conf) error {

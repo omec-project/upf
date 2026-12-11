@@ -42,7 +42,8 @@ type PFCPIface struct {
 }
 
 // NewPFCPIface returns a PFCP agent that programs fp, such as the BESS
-// datapath NewBESS returns. It sets the datapath up for the agent.
+// datapath NewBESS returns. It checks conf but doesn't reach outside the
+// process: Run sets the agent up, the datapath included.
 func NewPFCPIface(conf Conf, fp Datapath) (*PFCPIface, error) {
 	pfcpIface := &PFCPIface{
 		conf: conf,
@@ -56,7 +57,8 @@ func NewPFCPIface(conf Conf, fp Datapath) (*PFCPIface, error) {
 
 	pfcpIface.httpEndpoint = ":" + httpPort
 
-	upf, err := NewUPF(&conf, pfcpIface.fp)
+	// The agent's own copy, as NewUPF migrates it: Run starts the UPF with it.
+	upf, err := NewUPF(&pfcpIface.conf, pfcpIface.fp)
 	if err != nil {
 		return nil, err
 	}
@@ -100,16 +102,30 @@ func (p *PFCPIface) setUp() error {
 	return nil
 }
 
-// Run serves PFCP until the agent is stopped, by cancelling ctx or by Stop.
-// It returns an error if the agent couldn't start, if a simulation failed, or
-// if its HTTP server failed, which stops the agent. Cancelling ctx, during a
-// simulation too, is a stop and not a failure.
+// Run starts the agent -- it resolves the node ID, reads the interfaces'
+// addresses and sets the datapath up -- and serves PFCP until the agent is
+// stopped, by cancelling ctx or by Stop. It returns an error if the agent
+// couldn't start, if a simulation failed, or if its HTTP server failed, which
+// stops the agent. Cancelling ctx, while starting or during a simulation too,
+// is a stop and not a failure.
 func (p *PFCPIface) Run(ctx context.Context) error {
+	// Until Serve runs, which releases the datapath when it stops, each return
+	// releases whatever start set up.
+	if err := p.upf.start(ctx, &p.conf); err != nil {
+		p.upf.release()
+
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			logger.PfcpLog.Infoln("start stopped:", context.Cause(ctx))
+
+			return nil
+		}
+
+		return fmt.Errorf("starting the agent: %w", err)
+	}
+
 	if simulate.enable() {
-		// Returning here means Serve never runs to release the datapath that
-		// NewUPF set up, so release it before returning.
 		if err := p.upf.sim(ctx, simulate, &p.conf.SimInfo); err != nil {
-			p.upf.Exit()
+			p.upf.release()
 
 			// A signal stopped the simulation: the agent was asked to stop, so
 			// it stops as it would once serving, without failing.
@@ -123,16 +139,14 @@ func (p *PFCPIface) Run(ctx context.Context) error {
 		}
 
 		if !simulate.keepGoing() {
-			p.upf.Exit()
+			p.upf.release()
 
 			return nil
 		}
 	}
 
 	if err := p.setUp(); err != nil {
-		// Serve releases the datapath when it stops; it won't run, so release
-		// the datapath NewUPF set up here.
-		p.upf.Exit()
+		p.upf.release()
 
 		return err
 	}
