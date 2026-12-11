@@ -16,11 +16,20 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// setUpfInfoDP is a fakeDP that records whether the agent set it up.
+const (
+	// testNodeAddr is the address the tests' fake resolver gives the node ID.
+	testNodeAddr = "192.0.2.1"
+	// missingIface names an interface no test host has.
+	missingIface = "no-such-interface"
+)
+
+// setUpfInfoDP is a fakeDP that records whether the agent set it up and
+// released it.
 type setUpfInfoDP struct {
 	fakeDP
-	setUp bool
-	err   error // returned by SetUpfInfo
+	setUp  bool
+	exited bool
+	err    error // returned by SetUpfInfo
 }
 
 func (d *setUpfInfoDP) SetUpfInfo(u *upf, conf *Conf) error {
@@ -28,6 +37,8 @@ func (d *setUpfInfoDP) SetUpfInfo(u *upf, conf *Conf) error {
 
 	return d.err
 }
+
+func (d *setUpfInfoDP) Exit() { d.exited = true }
 
 // loopbackName returns the name of this host's loopback interface: lo on
 // Linux, lo0 on macOS.
@@ -50,13 +61,14 @@ func loopbackName(t *testing.T) string {
 	return ""
 }
 
+// The agent programs the datapath it is given, which Run sets up, not
+// NewPFCPIface.
 func TestNewPFCPIfaceUsesGivenDatapath(t *testing.T) {
-	dp := &setUpfInfoDP{}
+	useTestRegistry(t)
 
-	p, err := NewPFCPIface(loopbackConf(t), dp)
-	if err != nil {
-		t.Fatalf("NewPFCPIface: %v", err)
-	}
+	dp := &setUpfInfoDP{}
+	port := freePort(t)
+	p := runnableAgent(t, port, dp)
 
 	if p.fp != dp {
 		t.Errorf("agent datapath is %T, want the fake", p.fp)
@@ -66,8 +78,57 @@ func TestNewPFCPIfaceUsesGivenDatapath(t *testing.T) {
 		t.Errorf("upf datapath is %T, want the fake", p.upf.Datapath)
 	}
 
+	if dp.setUp {
+		t.Error("NewPFCPIface set the datapath up; Run should")
+	}
+
+	done := runAgent(p)
+
+	waitForHTTP(t, port)
+	p.Stop()
+
+	if err := waitForRun(t, done); err != nil {
+		t.Fatalf("Run returned %v after Stop, want nil", err)
+	}
+
 	if !dp.setUp {
-		t.Error("SetUpfInfo was not called on the fake datapath")
+		t.Error("Run didn't set the datapath up")
+	}
+
+	if !dp.exited {
+		t.Error("the agent didn't release its datapath")
+	}
+}
+
+// NewPFCPIface checks the configuration but doesn't reach outside the process:
+// a node ID it would have to look up and an interface that doesn't exist are
+// Run's to find.
+func TestNewPFCPIfaceDoesNoIO(t *testing.T) {
+	resolver := &fakeResolver{hosts: []string{testNodeAddr}}
+	withNodeIDResolver(t, resolver, 1)
+
+	conf := loopbackConf(t)
+	conf.CPIface.NodeID = "upf.example"
+	conf.AccessIface.IfName = missingIface
+
+	dp := &setUpfInfoDP{}
+
+	p, err := NewPFCPIface(conf, dp)
+	if err != nil {
+		t.Fatalf("NewPFCPIface: %v", err)
+	}
+
+	if resolver.calls != 0 {
+		t.Errorf("NewPFCPIface looked the node ID up %d times", resolver.calls)
+	}
+
+	if p.upf.accessIP != nil || p.upf.coreIP != nil {
+		t.Errorf("NewPFCPIface read the interfaces' addresses: access %v, core %v",
+			p.upf.accessIP, p.upf.coreIP)
+	}
+
+	if dp.setUp {
+		t.Error("NewPFCPIface set the datapath up")
 	}
 }
 
@@ -93,11 +154,6 @@ func TestNewPFCPIfaceReturnsSetupErrors(t *testing.T) {
 		want string
 	}{
 		{
-			name: "access interface without an address",
-			edit: func(c *Conf) { c.AccessIface.IfName = "no-such-interface" },
-			want: "access interface",
-		},
-		{
 			name: "bad resp_timeout",
 			edit: func(c *Conf) { c.RespTimeout = "soon" },
 			want: "resp_timeout",
@@ -109,11 +165,6 @@ func TestNewPFCPIfaceReturnsSetupErrors(t *testing.T) {
 				c.URRPollInterval = "often"
 			},
 			want: "urr_poll_interval",
-		},
-		{
-			name: "datapath setup fails",
-			dp:   &setUpfInfoDP{err: errors.New("no BESS")},
-			want: "no BESS",
 		},
 	}
 
@@ -165,7 +216,7 @@ func withNodeIDResolver(t *testing.T, r hostResolver, tries int) {
 }
 
 func TestResolveNodeIDRetriesThenSucceeds(t *testing.T) {
-	r := &fakeResolver{failures: 2, hosts: []string{"192.0.2.1"}}
+	r := &fakeResolver{failures: 2, hosts: []string{testNodeAddr}}
 	withNodeIDResolver(t, r, 5)
 
 	got, err := resolveNodeID(context.Background(), "upf.example")
@@ -173,7 +224,7 @@ func TestResolveNodeIDRetriesThenSucceeds(t *testing.T) {
 		t.Fatalf("resolveNodeID: %v", err)
 	}
 
-	if got != "192.0.2.1" || r.calls != 3 {
+	if got != testNodeAddr || r.calls != 3 {
 		t.Errorf("got %q after %d lookups, want 192.0.2.1 after 3", got, r.calls)
 	}
 }
@@ -469,6 +520,101 @@ func TestRunReleasesDatapathWhenSimulationIsCancelled(t *testing.T) {
 	if !dp.exited {
 		t.Error("the agent didn't release its datapath")
 	}
+}
+
+// What the agent finds outside the process when it starts, Run reports. It
+// releases the datapath only if it began setting it up.
+func TestRunReturnsStartErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		edit  func(*Conf)
+		dp    *setUpfInfoDP
+		want  string
+		setUp bool // Run began setting the datapath up, so must release it
+	}{
+		{
+			name: "access interface without an address",
+			edit: func(c *Conf) { c.AccessIface.IfName = missingIface },
+			want: "access interface",
+		},
+		{
+			name: "core interface without an address",
+			edit: func(c *Conf) { c.CoreIface.IfName = missingIface },
+			want: "core interface",
+		},
+		{
+			name:  "datapath setup fails",
+			dp:    &setUpfInfoDP{err: errors.New("no BESS")},
+			want:  "no BESS",
+			setUp: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conf := loopbackConf(t)
+			if tt.edit != nil {
+				tt.edit(&conf)
+			}
+
+			dp := tt.dp
+			if dp == nil {
+				dp = &setUpfInfoDP{}
+			}
+
+			p, err := NewPFCPIface(conf, dp)
+			if err != nil {
+				t.Fatalf("NewPFCPIface: %v", err)
+			}
+
+			err = p.Run(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Run error = %v, want one mentioning %q", err, tt.want)
+			}
+
+			if dp.setUp != tt.setUp || dp.exited != tt.setUp {
+				t.Errorf("datapath set up %v and released %v, want both %v",
+					dp.setUp, dp.exited, tt.setUp)
+			}
+		})
+	}
+}
+
+// A signal while the agent is still looking its node ID up, which can take
+// several tries, stops it: Run returns nil without setting the datapath up.
+func TestRunStopsWhenCancelledWhileResolvingTheNodeID(t *testing.T) {
+	withNodeIDResolver(t, &fakeResolver{failures: 100}, 100)
+
+	nodeIDLookupPeriod = time.Hour
+
+	conf := loopbackConf(t)
+	conf.CPIface.NodeID = "upf.example"
+
+	dp := &setUpfInfoDP{}
+
+	p, err := NewPFCPIface(conf, dp)
+	if err != nil {
+		t.Fatalf("NewPFCPIface: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := runAgentWithContext(ctx, p)
+
+	cancel()
+
+	if err := waitForRun(t, done); err != nil {
+		t.Fatalf("Run = %v after its context was cancelled while starting, want nil", err)
+	}
+
+	if dp.setUp || dp.exited {
+		t.Errorf("datapath set up %v and released %v, want neither", dp.setUp, dp.exited)
+	}
+}
+
+// Releasing a BESS datapath that was never set up, as an agent that failed to
+// start could, does nothing; it used to close a nil gRPC connection.
+func TestBESSExitBeforeSetUp(t *testing.T) {
+	NewBESS("127.0.0.1:1").Exit()
 }
 
 func TestFirstAddressIPWithoutAddresses(t *testing.T) {
