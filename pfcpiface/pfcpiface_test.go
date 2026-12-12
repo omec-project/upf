@@ -190,15 +190,21 @@ func TestNewPFCPIfaceReturnsSetupErrors(t *testing.T) {
 	}
 }
 
-// fakeResolver fails its first failures lookups, then returns hosts.
+// fakeResolver fails its first failures lookups, then returns hosts. If
+// looked is set, the first lookup closes it.
 type fakeResolver struct {
 	failures int
 	hosts    []string
 	calls    int
+	looked   chan struct{}
 }
 
 func (r *fakeResolver) LookupHost(ctx context.Context, host string) ([]string, error) {
 	r.calls++
+	if r.calls == 1 && r.looked != nil {
+		close(r.looked)
+	}
+
 	if r.calls <= r.failures {
 		return nil, errors.New("temporary DNS failure")
 	}
@@ -344,6 +350,18 @@ func waitForRun(t *testing.T, done <-chan error) error {
 		t.Fatal("Run did not return")
 
 		return nil
+	}
+}
+
+// waitForLookup waits until looked is closed, failing the test if it takes too
+// long, so a test stops the agent during a lookup rather than before Run.
+func waitForLookup(t *testing.T, looked <-chan struct{}) {
+	t.Helper()
+
+	select {
+	case <-looked:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run did not start the lookup")
 	}
 }
 
@@ -598,7 +616,8 @@ func TestRunReturnsStartErrors(t *testing.T) {
 // A signal while the agent is still looking its node ID up, which can take
 // several tries, stops it: Run returns nil without setting the datapath up.
 func TestRunStopsWhenCancelledWhileResolvingTheNodeID(t *testing.T) {
-	withNodeIDResolver(t, &fakeResolver{failures: 100}, 100)
+	looked := make(chan struct{})
+	withNodeIDResolver(t, &fakeResolver{failures: 100, looked: looked}, 100)
 
 	nodeIDLookupPeriod = time.Hour
 
@@ -615,6 +634,7 @@ func TestRunStopsWhenCancelledWhileResolvingTheNodeID(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := runAgentWithContext(ctx, p)
 
+	waitForLookup(t, looked)
 	cancel()
 
 	if err := waitForRun(t, done); err != nil {
@@ -629,7 +649,8 @@ func TestRunStopsWhenCancelledWhileResolvingTheNodeID(t *testing.T) {
 // Stop used to do nothing until Run had set the agent up, so an agent stopped
 // while resolving its node ID went on to start and serve.
 func TestStopWhileResolvingTheNodeID(t *testing.T) {
-	withNodeIDResolver(t, &fakeResolver{failures: 100}, 100)
+	looked := make(chan struct{})
+	withNodeIDResolver(t, &fakeResolver{failures: 100, looked: looked}, 100)
 
 	nodeIDLookupPeriod = time.Hour
 
@@ -645,6 +666,7 @@ func TestStopWhileResolvingTheNodeID(t *testing.T) {
 
 	done := runAgent(p)
 
+	waitForLookup(t, looked)
 	p.Stop()
 
 	if err := waitForRun(t, done); err != nil {
@@ -761,17 +783,22 @@ func TestRunWithCancelledContextSkipsDatapathSetup(t *testing.T) {
 	}
 }
 
-// fqdnFake is an fqdnLookuper. A nil ips makes LookupIPAddr wait for its
-// context and return its error.
+// fqdnFake is an fqdnLookuper. A nil ips makes LookupIPAddr close looked, if
+// set, then wait for its context and return its error.
 type fqdnFake struct {
 	ips    []net.IPAddr
 	ipErr  error
 	names  []string
 	cancel context.CancelFunc // if set, LookupAddr calls it first
+	looked chan struct{}
 }
 
 func (f *fqdnFake) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
 	if f.ips == nil && f.ipErr == nil {
+		if f.looked != nil {
+			close(f.looked)
+		}
+
 		<-ctx.Done()
 
 		return nil, ctx.Err()
@@ -846,7 +873,8 @@ func TestFQDNHostname(t *testing.T) {
 
 // A stop during the FQDN lookup stops Run without setting the datapath up.
 func TestRunStopsWhenCancelledWhileLookingUpTheFQDN(t *testing.T) {
-	withFQDNFake(t, &fqdnFake{})
+	looked := make(chan struct{})
+	withFQDNFake(t, &fqdnFake{looked: looked})
 
 	conf := loopbackConf(t)
 	conf.CPIface.UseFQDN = true
@@ -861,6 +889,7 @@ func TestRunStopsWhenCancelledWhileLookingUpTheFQDN(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := runAgentWithContext(ctx, p)
 
+	waitForLookup(t, looked)
 	cancel()
 
 	if err := waitForRun(t, done); err != nil {
