@@ -5,6 +5,7 @@ package pfcpiface
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -19,13 +20,14 @@ type NetworkSlice struct {
 	UeResInfo []UeResInfo `json:"ueResourceInfo"`
 }
 
-// SliceQos ... Slice level QOS rates.
+// SliceQos ... Slice level QOS rates. The rates are pointers so that a request that leaves one
+// out can be told apart from one that sets it to 0, which means no limit.
 type SliceQos struct {
-	UplinkMbr    uint64 `json:"uplinkMbr"`
-	DownlinkMbr  uint64 `json:"downlinkMbr"`
-	BitrateUnit  string `json:"bitrateUnit"`
-	UlBurstBytes uint64 `json:"uplinkBurstSize"`
-	DlBurstBytes uint64 `json:"downlinkBurstSize"`
+	UplinkMbr    *uint64 `json:"uplinkMbr"`
+	DownlinkMbr  *uint64 `json:"downlinkMbr"`
+	BitrateUnit  string  `json:"bitrateUnit"`
+	UlBurstBytes uint64  `json:"uplinkBurstSize"`
+	DlBurstBytes uint64  `json:"downlinkBurstSize"`
 }
 
 // UeResInfo ... UE Pool and DNN info.
@@ -33,6 +35,10 @@ type UeResInfo struct {
 	Dnn  string `json:"dnn"`
 	Name string `json:"uePoolId"`
 }
+
+// maxSliceConfigBytes caps a slice config request body. A real one is a few hundred bytes; the
+// cap keeps a client from making the handler buffer an unbounded body in memory.
+const maxSliceConfigBytes = 1 << 20
 
 type ConfigHandler struct {
 	upf *upf
@@ -50,13 +56,21 @@ func (c *ConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "PUT":
 		fallthrough
 	case "POST":
-		body, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSliceConfigBytes))
 		if err != nil {
-			logger.PfcpLog.Errorln("http req read body failed")
-			sendHTTPResp(http.StatusBadRequest, w)
-		}
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				logger.PfcpLog.Errorln("http request body exceeds", tooLarge.Limit, "bytes")
+				sendHTTPResp(http.StatusRequestEntityTooLarge, w)
 
-		logger.PfcpLog.Debugln(string(body))
+				return
+			}
+
+			logger.PfcpLog.Errorln("http req read body failed:", err)
+			sendHTTPResp(http.StatusBadRequest, w)
+
+			return
+		}
 
 		var nwSlice NetworkSlice
 
@@ -64,19 +78,33 @@ func (c *ConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			logger.PfcpLog.Errorln("Json unmarshal failed for http request")
 			sendHTTPResp(http.StatusBadRequest, w)
+
+			return
+		}
+
+		// A missing rate would become an unlimited meter in calculateBitRates, so a request
+		// that forgets one would silently lift that direction's limit.
+		if nwSlice.SliceQos.UplinkMbr == nil || nwSlice.SliceQos.DownlinkMbr == nil {
+			logger.PfcpLog.Errorln("slice config for", nwSlice.SliceName,
+				"must set sliceQos.uplinkMbr and sliceQos.downlinkMbr")
+			sendHTTPResp(http.StatusBadRequest, w)
+
+			return
 		}
 
 		handleSliceConfig(&nwSlice, c.upf)
 		sendHTTPResp(http.StatusCreated, w)
 	default:
-		logger.PfcpLog.Infoln(w, "sorry, only PUT and POST methods are supported")
+		logger.PfcpLog.Infoln("refused", r.Method, "request: only PUT and POST are supported")
+		w.Header().Set("Allow", "PUT, POST")
 		sendHTTPResp(http.StatusMethodNotAllowed, w)
 	}
 }
 
 func sendHTTPResp(status int, w http.ResponseWriter) {
-	w.WriteHeader(status)
+	// Headers set after WriteHeader are not sent.
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
 
 	resp := make(map[string]string)
 
@@ -98,37 +126,51 @@ func sendHTTPResp(status int, w http.ResponseWriter) {
 	}
 }
 
-// calculateBitRates : Default bit rate is Mbps.
+// Bit rate units a slice config's bitrateUnit can name.
+const (
+	unitBps  = "bps"
+	unitKbps = "Kbps"
+	unitMbps = "Mbps"
+	unitGbps = "Gbps"
+)
+
+// calculateBitRates converts a rate in the given unit to bit/s. The default unit is Mbps.
+// Outside "bps", a rate of 0 means no limit and becomes math.MaxInt64, and so does a rate
+// whose bit/s value exceeds it. The check runs before the multiplication: an int64 product
+// that overflowed could wrap to a small positive rate and throttle the slice instead.
 func calculateBitRates(mbr uint64, rate string) uint64 {
-	var val int64
+	var unit uint64
 
 	switch rate {
-	case "bps":
+	case unitBps:
 		return mbr
-	case "Kbps":
-		val = int64(mbr) * KB
-	case "Gbps":
-		val = int64(mbr) * GB
-	case "Mbps":
+	case unitKbps:
+		unit = KB
+	case unitGbps:
+		unit = GB
+	case unitMbps:
 		fallthrough
 	default:
-		val = int64(mbr) * MB
+		unit = MB
 	}
 
-	if val > 0 {
-		return uint64(val)
-	} else {
-		return uint64(math.MaxInt64)
+	if mbr == 0 || mbr > math.MaxInt64/unit {
+		return math.MaxInt64
 	}
+
+	return mbr * unit
 }
 
 func handleSliceConfig(nwSlice *NetworkSlice, upf *upf) {
 	logger.PfcpLog.Infoln("handle slice config:", nwSlice.SliceName)
 
-	ulMbr := calculateBitRates(nwSlice.SliceQos.UplinkMbr,
+	ulMbr := calculateBitRates(*nwSlice.SliceQos.UplinkMbr,
 		nwSlice.SliceQos.BitrateUnit)
-	dlMbr := calculateBitRates(nwSlice.SliceQos.DownlinkMbr,
+	dlMbr := calculateBitRates(*nwSlice.SliceQos.DownlinkMbr,
 		nwSlice.SliceQos.BitrateUnit)
+
+	logger.PfcpLog.Infof("slice %s: uplink %d bps, downlink %d bps", nwSlice.SliceName, ulMbr, dlMbr)
+
 	sliceInfo := SliceInfo{
 		name:         nwSlice.SliceName,
 		uplinkMbr:    ulMbr,
