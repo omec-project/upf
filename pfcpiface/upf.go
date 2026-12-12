@@ -102,8 +102,24 @@ func (u *upf) addSliceInfo(sliceInfo *SliceInfo) error {
 	return u.AddSliceInfo(sliceInfo)
 }
 
-func fqdnHostname() (string, error) {
-	hostname, err := os.Hostname()
+// The hostname and the resolver fqdnHostname uses. Variables so tests can
+// replace them.
+var (
+	osHostname                = os.Hostname
+	fqdnResolver fqdnLookuper = net.DefaultResolver
+)
+
+// fqdnLookuper is the part of net.Resolver that fqdnHostname uses.
+type fqdnLookuper interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+	LookupAddr(ctx context.Context, addr string) ([]string, error)
+}
+
+// fqdnHostname returns the host's fully qualified name, falling back to its
+// short name if DNS doesn't give one. Cancelling ctx stops the lookups, and
+// fqdnHostname then returns ctx's error rather than the short name.
+func fqdnHostname(ctx context.Context) (string, error) {
+	hostname, err := osHostname()
 	if err != nil {
 		return "", err
 	}
@@ -114,14 +130,23 @@ func fqdnHostname() (string, error) {
 	}
 
 	// try to get FQDN via reverse DNS lookup
-	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), hostname)
+	addrs, err := fqdnResolver.LookupIPAddr(ctx, hostname)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
 		logger.PfcpLog.Warnf("failed to get fqdn for %s: %+v", hostname, err)
+
 		return hostname, nil // fallback to short hostname
 	}
 
 	for _, addr := range addrs {
-		names, err := net.DefaultResolver.LookupAddr(context.Background(), addr.String())
+		names, err := fqdnResolver.LookupAddr(ctx, addr.String())
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
 		if err != nil || len(names) == 0 {
 			continue
 		}
@@ -136,8 +161,8 @@ func fqdnHostname() (string, error) {
 	return hostname, nil // fallback to short hostname
 }
 
-// hostResolver is the part of net.Resolver that NewUPF uses, so tests can
-// replace it.
+// hostResolver is the part of net.Resolver that resolveNodeID uses, so tests
+// can replace it.
 type hostResolver interface {
 	LookupHost(ctx context.Context, host string) ([]string, error)
 }
@@ -227,15 +252,20 @@ func NewUPF(conf *Conf, fp Datapath) (*upf, error) {
 
 // start does the UPF's runtime initialization, the part that reaches outside the
 // process: it resolves the node ID, reads the access and core interfaces'
-// addresses and sets the datapath up, in that order. Cancelling ctx stops the
-// node ID lookup. Once start has begun setting the datapath up, release
-// releases it, even if the setup failed partway.
+// addresses and sets the datapath up, in that order. If ctx is cancelled, start
+// stops the DNS lookups and doesn't set the datapath up, returning ctx's error.
+// Once start has begun setting the datapath up, release releases it, even if
+// the setup failed partway.
 func (u *upf) start(ctx context.Context, conf *Conf) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	nodeID := conf.CPIface.NodeID
 
 	var err error
 	if conf.CPIface.UseFQDN && nodeID == "" {
-		nodeID, err = fqdnHostname()
+		nodeID, err = fqdnHostname(ctx)
 		if err != nil {
 			return fmt.Errorf("getting hostname: %w", err)
 		}
@@ -259,6 +289,12 @@ func (u *upf) start(ctx context.Context, conf *Conf) error {
 	u.coreIP, err = GetUnicastAddressFromInterface(conf.CoreIface.IfName)
 	if err != nil {
 		return fmt.Errorf("getting unicast address for core interface %q: %w", conf.CoreIface.IfName, err)
+	}
+
+	// Setting the datapath up clears its state, so don't once the agent is
+	// stopping.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// A setup that fails can still have started something, such as a listener.
