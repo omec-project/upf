@@ -126,6 +126,14 @@ func sendHTTPResp(status int, w http.ResponseWriter) {
 	}
 }
 
+// Bit rate units a slice config's bitrateUnit can name.
+const (
+	unitBps  = "bps"
+	unitKbps = "Kbps"
+	unitMbps = "Mbps"
+	unitGbps = "Gbps"
+)
+
 // calculateBitRates converts a rate in the given unit to bit/s. The default unit is Mbps.
 // Outside "bps", a rate of 0 means no limit and becomes math.MaxInt64, and so does a rate
 // whose bit/s value exceeds it. The check runs before the multiplication: an int64 product
@@ -134,13 +142,13 @@ func calculateBitRates(mbr uint64, rate string) uint64 {
 	var unit uint64
 
 	switch rate {
-	case "bps":
+	case unitBps:
 		return mbr
-	case "Kbps":
+	case unitKbps:
 		unit = KB
-	case "Gbps":
+	case unitGbps:
 		unit = GB
-	case "Mbps":
+	case unitMbps:
 		fallthrough
 	default:
 		unit = MB

@@ -28,7 +28,7 @@ func serveSliceConfig(t *testing.T, method, body string) (*httptest.ResponseReco
 
 	dp := &sliceRecordingDP{}
 	handler := &ConfigHandler{upf: &upf{Datapath: dp}}
-	req := httptest.NewRequest(method, "/v1/config/network-slices", strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), method, "/v1/config/network-slices", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -171,18 +171,18 @@ func TestCalculateBitRates(t *testing.T) {
 		unit string
 		want uint64
 	}{
-		{"bps passes through", 1234, "bps", 1234},
-		{"Kbps", 5, "Kbps", 5 * KB},
-		{"Mbps", 10, "Mbps", 10 * MB},
-		{"Gbps", 2, "Gbps", 2 * GB},
+		{"bps passes through", 1234, unitBps, 1234},
+		{"Kbps", 5, unitKbps, 5 * KB},
+		{"Mbps", 10, unitMbps, 10 * MB},
+		{"Gbps", 2, unitGbps, 2 * GB},
 		{"unknown unit is Mbps", 10, "furlongs", 10 * MB},
-		{"zero is unlimited", 0, "Mbps", unlimited},
-		{"largest Gbps that fits", math.MaxInt64 / GB, "Gbps", math.MaxInt64 / GB * GB},
-		{"one past the largest Gbps is unlimited", math.MaxInt64/GB + 1, "Gbps", unlimited},
+		{"zero is unlimited", 0, unitMbps, unlimited},
+		{"largest Gbps that fits", math.MaxInt64 / GB, unitGbps, math.MaxInt64 / GB * GB},
+		{"one past the largest Gbps is unlimited", math.MaxInt64/GB + 1, unitGbps, unlimited},
 		// 18446744074 Gbps wraps an int64 product to 290448384 bit/s (about 290 Mbps),
 		// which the old code installed as a real limit.
-		{"Gbps that used to wrap to a small rate", 18446744074, "Gbps", unlimited},
-		{"rate above MaxInt64 is unlimited", math.MaxUint64, "Kbps", unlimited},
+		{"Gbps that used to wrap to a small rate", 18446744074, unitGbps, unlimited},
+		{"rate above MaxInt64 is unlimited", math.MaxUint64, unitKbps, unlimited},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := calculateBitRates(tc.mbr, tc.unit); got != tc.want {
