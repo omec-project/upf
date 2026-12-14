@@ -352,7 +352,10 @@ func (b *bess) Exit() {
 
 	b.stopEndMarkerSender()
 
-	b.conn.Close()
+	// Nil when SetUpfInfo didn't get as far as creating the client.
+	if b.conn != nil {
+		b.conn.Close()
+	}
 }
 
 func (b *bess) measureUpf(ifName string, f *pb.MeasureCommandGetSummaryArg) *pb.MeasureCommandGetSummaryResponse {
