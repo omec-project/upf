@@ -255,8 +255,8 @@ func (b *fakeBessService) unsafeGetOrAddModule(name string) module {
 			}
 		case appQerModuleName, sessionQerModuleName:
 			b.modules[name] = &qosModule{
-				baseModule: baseModule{name: name},
-				entries:    nil,
+				name:    name,
+				entries: nil,
 			}
 		case gtpuPathMonitoringModuleName:
 			b.modules[name] = &gtpuPathMonitoringModule{
@@ -322,7 +322,7 @@ func fieldsAreEqual(a, b []*bess_pb.FieldData) bool {
 		return false
 	}
 
-	for i := 0; i < len(a); i++ {
+	for i := range a {
 		if a[i].String() != b[i].String() {
 			return false
 		}

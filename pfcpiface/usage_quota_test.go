@@ -638,9 +638,9 @@ func (d *qerWritesDP) lastWriteOf(qerID uint32) (qer, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	for i := len(d.writes) - 1; i >= 0; i-- {
-		if d.writes[i].qerID == qerID {
-			return d.writes[i], true
+	for _, v := range slices.Backward(d.writes) {
+		if v.qerID == qerID {
+			return v, true
 		}
 	}
 
@@ -2014,9 +2014,9 @@ func (d *qerWritesDP) lastWriteAt(id uint32, level QosLevel) (qer, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	for i := len(d.writes) - 1; i >= 0; i-- {
-		if d.writes[i].qerID == id && d.writes[i].qosLevel == level {
-			return d.writes[i], true
+	for _, v := range slices.Backward(d.writes) {
+		if v.qerID == id && v.qosLevel == level {
+			return v, true
 		}
 	}
 

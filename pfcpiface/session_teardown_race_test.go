@@ -239,8 +239,7 @@ func TestASessionMessageAfterTeardownBeganChangesNothing(t *testing.T) {
 
 		// The establishment's refusals come wrapped in a HandlePFCPMsgError, which
 		// does not unwrap.
-		var wrapped *HandlePFCPMsgError
-		if errors.As(err, &wrapped) {
+		if wrapped, ok := errors.AsType[*HandlePFCPMsgError](err); ok {
 			err = wrapped.Err
 		}
 

@@ -22,6 +22,7 @@ linters:
     - godox
     - gomodguard_v2
     - misspell
+    - modernize
     - nakedret
     - noctx
     - predeclared

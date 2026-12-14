@@ -40,13 +40,11 @@ func allocatingSession(t *testing.T, pool *IPPool, seid uint64) PFCPSession {
 	return PFCPSession{
 		localSEID: seid,
 		metrics:   &metrics.Session{},
-		PacketForwardingRules: PacketForwardingRules{
-			pdrs: []pdr{{
-				srcIface:    core,
-				allocIPFlag: true,
-				ueAddress:   ip2int(ip),
-			}},
-		},
+		pdrs: []pdr{{
+			srcIface:    core,
+			allocIPFlag: true,
+			ueAddress:   ip2int(ip),
+		}},
 	}
 }
 

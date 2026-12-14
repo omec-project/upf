@@ -58,8 +58,7 @@ func (c *ConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST":
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSliceConfigBytes))
 		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
+			if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				logger.PfcpLog.Errorln("http request body exceeds", tooLarge.Limit, "bytes")
 				sendHTTPResp(http.StatusRequestEntityTooLarge, w)
 

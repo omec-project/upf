@@ -1400,13 +1400,11 @@ func refusalCause(err error) uint8 {
 // on, which the response then carries (Tables 7.5.3.1-1 and 7.5.5.1-1); nil for any other
 // refusal.
 func failedRuleID(err error) *ie.IE {
-	var urr *urrNotActedOn
-	if errors.As(err, &urr) {
+	if urr, ok := errors.AsType[*urrNotActedOn](err); ok {
 		return ie.NewFailedRuleID(ie.RuleIDTypeURR, urr.urrID)
 	}
 
-	var unprogrammable *pdrNotProgrammable
-	if errors.As(err, &unprogrammable) {
+	if unprogrammable, ok := errors.AsType[*pdrNotProgrammable](err); ok {
 		return ie.NewFailedRuleID(ie.RuleIDTypePDR, uint32(unprogrammable.pdrID))
 	}
 

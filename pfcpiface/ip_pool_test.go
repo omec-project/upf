@@ -99,7 +99,7 @@ func TestIPPool_LookupOrAllocIP(t *testing.T) {
 		}
 		seidToIpMap := map[uint64]net.IP{}
 		var ip net.IP
-		for i := uint64(0); i < usableAddresses; i++ {
+		for i := range uint64(usableAddresses) {
 			ip, err = pool.LookupOrAllocIP(baseSeid + i)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -146,7 +146,7 @@ func TestIPPool_LookupOrAllocIP(t *testing.T) {
 			}
 			wg.Done()
 		}
-		for i := uint64(0); i < workers; i++ {
+		for i := range uint64(workers) {
 			wg.Add(1)
 			go worker(i * seidsPerWorker)
 		}

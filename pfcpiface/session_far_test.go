@@ -15,20 +15,18 @@ func TestUpdateFAR_WithEndMarkerEnabled(t *testing.T) {
 	session := &PFCPSession{
 		localSEID:  100,
 		remoteSEID: 200,
-		PacketForwardingRules: PacketForwardingRules{
-			pdrs: make([]pdr, 0),
-			qers: make([]qer, 0),
-			fars: []far{
-				{
-					farID:        1,
-					fseID:        100,
-					tunnelTEID:   0x12345678,
-					tunnelIP4Src: ip2int(net.ParseIP("192.168.1.1")),
-					tunnelIP4Dst: ip2int(net.ParseIP("10.0.0.1")),
-					tunnelPort:   tunnelGTPUPort,
-					applyAction:  ActionForward,
-					dstIntf:      1,
-				},
+		pdrs:       make([]pdr, 0),
+		qers:       make([]qer, 0),
+		fars: []far{
+			{
+				farID:        1,
+				fseID:        100,
+				tunnelTEID:   0x12345678,
+				tunnelIP4Src: ip2int(net.ParseIP("192.168.1.1")),
+				tunnelIP4Dst: ip2int(net.ParseIP("10.0.0.1")),
+				tunnelPort:   tunnelGTPUPort,
+				applyAction:  ActionForward,
+				dstIntf:      1,
 			},
 		},
 	}
@@ -92,19 +90,17 @@ func TestUpdateFAR_WithEndMarkerDisabled(t *testing.T) {
 	session := &PFCPSession{
 		localSEID:  100,
 		remoteSEID: 200,
-		PacketForwardingRules: PacketForwardingRules{
-			pdrs: make([]pdr, 0),
-			qers: make([]qer, 0),
-			fars: []far{
-				{
-					farID:        2,
-					fseID:        100,
-					tunnelTEID:   0xAABBCCDD,
-					tunnelIP4Src: ip2int(net.ParseIP("172.16.1.1")),
-					tunnelIP4Dst: ip2int(net.ParseIP("10.1.1.1")),
-					tunnelPort:   tunnelGTPUPort,
-					applyAction:  ActionForward,
-				},
+		pdrs:       make([]pdr, 0),
+		qers:       make([]qer, 0),
+		fars: []far{
+			{
+				farID:        2,
+				fseID:        100,
+				tunnelTEID:   0xAABBCCDD,
+				tunnelIP4Src: ip2int(net.ParseIP("172.16.1.1")),
+				tunnelIP4Dst: ip2int(net.ParseIP("10.1.1.1")),
+				tunnelPort:   tunnelGTPUPort,
+				applyAction:  ActionForward,
 			},
 		},
 	}
@@ -152,13 +148,11 @@ func TestUpdateFAR_NonExistentFAR(t *testing.T) {
 	session := &PFCPSession{
 		localSEID:  100,
 		remoteSEID: 200,
-		PacketForwardingRules: PacketForwardingRules{
-			pdrs: make([]pdr, 0),
-			qers: make([]qer, 0),
-			fars: []far{
-				{
-					farID: 1,
-				},
+		pdrs:       make([]pdr, 0),
+		qers:       make([]qer, 0),
+		fars: []far{
+			{
+				farID: 1,
 			},
 		},
 	}
@@ -196,28 +190,26 @@ func TestUpdateFAR_MultipleFARs(t *testing.T) {
 	session := &PFCPSession{
 		localSEID:  100,
 		remoteSEID: 200,
-		PacketForwardingRules: PacketForwardingRules{
-			pdrs: make([]pdr, 0),
-			qers: make([]qer, 0),
-			fars: []far{
-				{
-					farID:        1,
-					tunnelTEID:   0x1111,
-					tunnelIP4Src: ip2int(net.ParseIP("1.1.1.1")),
-					tunnelIP4Dst: ip2int(net.ParseIP("2.2.2.2")),
-				},
-				{
-					farID:        2,
-					tunnelTEID:   0x2222,
-					tunnelIP4Src: ip2int(net.ParseIP("3.3.3.3")),
-					tunnelIP4Dst: ip2int(net.ParseIP("4.4.4.4")),
-				},
-				{
-					farID:        3,
-					tunnelTEID:   0x3333,
-					tunnelIP4Src: ip2int(net.ParseIP("5.5.5.5")),
-					tunnelIP4Dst: ip2int(net.ParseIP("6.6.6.6")),
-				},
+		pdrs:       make([]pdr, 0),
+		qers:       make([]qer, 0),
+		fars: []far{
+			{
+				farID:        1,
+				tunnelTEID:   0x1111,
+				tunnelIP4Src: ip2int(net.ParseIP("1.1.1.1")),
+				tunnelIP4Dst: ip2int(net.ParseIP("2.2.2.2")),
+			},
+			{
+				farID:        2,
+				tunnelTEID:   0x2222,
+				tunnelIP4Src: ip2int(net.ParseIP("3.3.3.3")),
+				tunnelIP4Dst: ip2int(net.ParseIP("4.4.4.4")),
+			},
+			{
+				farID:        3,
+				tunnelTEID:   0x3333,
+				tunnelIP4Src: ip2int(net.ParseIP("5.5.5.5")),
+				tunnelIP4Dst: ip2int(net.ParseIP("6.6.6.6")),
 			},
 		},
 	}

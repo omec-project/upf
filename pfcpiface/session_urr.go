@@ -249,10 +249,8 @@ func (s *PFCPSession) measures(id uint32) bool {
 // measuredBy says whether one of pdrs measures URR id.
 func measuredBy(pdrs []pdr, id uint32) bool {
 	for _, p := range pdrs {
-		for _, u := range p.urrIDList {
-			if u == id {
-				return true
-			}
+		if slices.Contains(p.urrIDList, id) {
+			return true
 		}
 	}
 

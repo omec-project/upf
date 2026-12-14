@@ -213,11 +213,9 @@ func (pConn *PFCPConn) NewPFCPSession(rseid uint64) (PFCPSession, bool) {
 		s := PFCPSession{
 			localSEID:  lseid,
 			remoteSEID: rseid,
-			PacketForwardingRules: PacketForwardingRules{
-				pdrs: make([]pdr, 0, MaxItems),
-				fars: make([]far, 0, MaxItems),
-				qers: make([]qer, 0, MaxItems),
-			},
+			pdrs:       make([]pdr, 0, MaxItems),
+			fars:       make([]far, 0, MaxItems),
+			qers:       make([]qer, 0, MaxItems),
 		}
 		s.metrics = metrics.NewSession(pConn.nodeID.remote)
 

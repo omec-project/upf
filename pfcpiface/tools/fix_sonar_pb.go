@@ -97,6 +97,6 @@ func extractMethodName(line string) string {
 		return ""
 	}
 	right := strings.TrimSpace(parts[1]) // ProtoMessage() {}
-	name := strings.Split(right, "(")[0]
+	name, _, _ := strings.Cut(right, "(")
 	return strings.TrimSpace(name)
 }
