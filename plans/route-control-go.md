@@ -84,6 +84,50 @@ one exception: `IPLookup` keeps `0.0.0.0/0` outside the FIB, as
 Since BESS is now part of this repository (#1224), the missing command
 can be added here.
 
+## Relation to #1292
+
+#1292 covers route control in three places: item 8 of its "Current
+architectural issues", section 10 ("Move `route_control.py` into Go"), and
+phase 6 of its migration sequence, with route-control parity listed as a
+risk. This plan follows
+those sections where they agree with what has been learned since, and
+departs from them in four places, each on purpose.
+
+**Where it follows #1292:**
+
+- Route control moves from Python to Go, with a netlink source and a BESS
+  adapter behind an interface, so route behavior can be tested without BESS
+  (section 10).
+- Parity is shown by replaying kernel event traces against both
+  implementations, and the Python container is removed only once parity is
+  established (phase 6, and the parity risk).
+- Applied state is kept apart from desired state. #1292 proposes this for
+  sessions (its section 8, "Introduce desired vs applied state"); routes are
+  a smaller place to prove it.
+- Configuration comes from the agent's own `upf.jsonc` rather than from
+  chart arguments (section 18).
+
+**Where it departs, and why:**
+
+| #1292 | This plan | Why |
+|---|---|---|
+| Port the cache and retry behavior of `route_control.py` (phase 6) | Rewrite, using the Python as a guide to what to program | The review on #1292 found that most of the open bugs come from that behavior and the structure around it; a port would carry them across |
+| An event source feeding a manager (section 10) | A reconciler that computes desired state from the whole kernel mirror | A missed or reordered event is corrected by the next reconcile instead of being lost |
+| Route control inside the Go agent process (sections 10, 13 and 17) | A separate `routectl` binary in the pfcp image, in its own container | The agent clears every session table in BESS when it starts, so a route-control crash inside the agent would end every session; a separate container keeps today's isolation |
+| Port the Python's unresolved-ARP handling | Resolve next hops through the kernel, with a UDP probe | The kernel then owns neighbor state; the `arping` sidecar is no longer needed |
+
+The plan also adds one thing #1292 does not cover: an `IPLookup` `dump`
+command. Keeping applied state apart from desired state only helps if the
+applied state can be read, and `IPLookup` could not report its routes.
+
+The interface differs in form from section 10's `UpsertRoute`,
+`DeleteRoute`, `UpsertNeighbor` and `DeleteNeighbor`, but not in intent: a
+`Route` here carries its next hop's MAC, so a neighbor is not a separate
+datapath object, and `Read` returns what the datapath holds.
+
+Section 10 names the package `internal/routing`; this plan uses
+`pkg/routectl`, next to the repository's existing `pkg/fake_bess`.
+
 ## Design
 
 ### Overview
