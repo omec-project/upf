@@ -112,7 +112,7 @@ departs from them in four places, each on purpose.
 | #1292 | This plan | Why |
 |---|---|---|
 | Port the cache and retry behavior of `route_control.py` (phase 6) | Rewrite, using the Python as a guide to what to program | The review on #1292 found that most of the open bugs come from that behavior and the structure around it; a port would carry them across |
-| An event source feeding a manager (section 10) | A reconciler that computes desired state from the whole kernel mirror | The order of events doesn't matter, and a periodic re-dump of the kernel bounds how long a lost event can leave BESS wrong |
+| An event source feeding a manager (section 10) | A reconciler that reads the kernel and BESS afresh each time and applies the difference | Events only schedule a reconcile, so one that is reordered or arrives during a dump changes nothing, and a lost one is made good by the next reconcile; there is no state to keep in step |
 | Route control inside the Go agent process (sections 10, 13 and 17) | A separate `routectl` binary in the pfcp image, in its own container | The agent clears every session table in BESS when it starts, so a route-control crash inside the agent would end every session; a separate container keeps today's isolation |
 | Port the Python's unresolved-ARP handling | Resolve next hops through the kernel, with a UDP probe | The kernel then owns neighbor state; the `arping` sidecar is no longer needed |
 
@@ -132,40 +132,50 @@ Section 10 names the package `internal/routing`; this plan uses
 
 ### Overview
 
+Every reconcile does the same four steps, and carries nothing that its
+result depends on from one reconcile to the next:
+
+1. **Dump the kernel's** routes and neighbors on the watched interfaces.
+2. **Read BESS:** the routes it forwards with, and the module graph behind
+   them.
+3. **Compute the difference** between what the kernel's tables call for and
+   what BESS holds.
+4. **Apply it,** in one batch.
+
 ```text
-kernel (netlink)        controller (pure Go)            BESS adapter
-----------------        --------------------            ------------
-route/neigh dump   -->  kernel mirror                   module naming
-route/neigh events -->    |                             gate allocation
-                          v                             PauseAll / batch / ResumeAll
-                        desired state  --diff-->  ops --> gRPC to bessd
-                          ^               ^
-                          |               |
-                        unresolved      applied state <-- IPLookup dump,
-                        next hops -->   probe             GetModuleInfo
+netlink events --> "something changed" --> reconcile (after a short delay)
+timer          --> reconcile                  |
+reconnect      --> reconcile                  v
+                                 1. dump kernel routes and neighbors
+                                 2. read BESS (IPLookup dump, GetModuleInfo)
+                                 3. diff desired against applied
+                                 4. apply: graph, one pause, graph
+                                 + probe next hops that routes use
 ```
 
-One goroutine owns all controller state. Netlink events, reads of the
-datapath and timers arrive on channels; the goroutine updates its kernel
-mirror and runs a reconcile. There are no locks around controller state.
+Netlink events carry no state: each only says that something may have
+changed, and schedules a reconcile after a short delay, so a burst of events
+leads to one reconcile. A slow timer schedules one as well, as a safety net,
+and so does a reconnect to `bessd`. One goroutine runs the reconciles, so
+there are no locks.
+
+Because both sides are read fresh every time, there is no copy of the
+kernel's tables to keep in step with it, and no record of what was applied
+to drift from BESS. An event that arrives out of order or during a dump
+does not matter: the next reconcile reads the tables as they are. An event
+that is lost only delays the change until the next reconcile, at worst the
+safety timer's. Start-up is
+just "subscribe, then reconcile". The cost is a few cheap reads per
+reconcile (see "Performance").
 
 ### 1. Desired state comes from the kernel
 
-The controller keeps a mirror of the kernel's routes and neighbors for the
-watched interfaces:
-
-- **At start,** it subscribes to route and neighbor events first, then dumps
-  the tables, buffering the events that arrive during the dump and applying
-  them after it. A change made while the dump runs is then in the mirror
-  either way.
-- **After that,** events keep the mirror current.
-- **A fresh dump,** done the same way, replaces the mirror whenever the
-  subscription reports an error or overflow, and on a timer. The timer
-  bounds how long a lost or misapplied event can leave the mirror wrong.
-
-Every reconcile computes the desired BESS state from the whole mirror rather
-than from the event that triggered it, so the order in which events arrive
-doesn't matter, and once the mirror is right again so is BESS.
+Each reconcile dumps the main routing table and the neighbor table, asking
+the kernel to return only the watched interfaces' entries, and computes the
+desired BESS routes from them. The subscription to route and neighbor
+events is opened before the first reconcile, so a change made during that
+first dump schedules another reconcile. If the subscription reports an
+error or overflow, it is reopened and a reconcile is scheduled.
 
 The rules, written down once:
 
@@ -199,25 +209,15 @@ read the lookup table built from it), so `dump` can be marked thread-safe
 and needs no pause; PR 1 confirms this. The response is a new message in
 `module_msg.proto`, and the Go and Python bindings are regenerated with it.
 
-Together with the module graph (`GetModuleInfo`'s output gates for
-`<if>Routes`, which say which gate leads to which `<if>DstMAC<MAC>`), this
-gives the controller the routes BESS actually forwards with: for each
-(interface, prefix), the next hop MAC.
-
-The controller reads the applied state:
-
-- **at start,** so it adopts whatever a previous controller (Go or Python)
-  left, routes included;
-- **after every reconnect,** so a `bessd` restart or a pipeline rebuild is
-  seen as the empty or partial table it is;
-- **on a timer,** so any change made by another writer, or any operation
-  whose outcome was uncertain, is found and corrected.
-
-Between reads, the controller keeps the applied state it last read, updated
-with the operations the adapter confirms, so an ordinary reconcile does not
-need a read. Its correctness never depends on that record, because the next
-read replaces it. A refused or uncertain operation stays in the diff and is
-retried by the next reconcile.
+Together with the module graph, this gives the controller the routes BESS
+actually forwards with: for each (interface, prefix), the next hop MAC (see
+"Reading" in section 4). The controller reads it at the start of every
+reconcile and keeps nothing between reconciles. So it adopts whatever a
+previous controller (Go or Python) left, routes included; it sees a `bessd`
+restart or a pipeline rebuild as the empty or partial table it is; and it
+finds any change made by another writer, or any operation whose outcome was
+uncertain. A refused or uncertain operation is simply still in the
+difference next time.
 
 This is why the dump is worth a change to BESS. A record kept by the
 controller drifts from BESS whenever a call's outcome is unknown (a timeout
@@ -264,22 +264,21 @@ controller, and the controller can be tested against a fake.
 - **Naming in one place.** `<if>Routes`, `<if>DstMAC<12 hex digits>` and
   `<if>Merge`, unchanged from today, built by one function each. A module is
   destroyed under the name it was created with.
-- **Reading.** `Read` combines `dump` on `<if>Routes` with `GetModuleInfo`
-  on `<if>Routes` and on each `DstMAC` module. A route maps to a next hop's
-  MAC only if the whole path is right: its gate leads to a `DstMAC` module,
-  and that module's output leads to `<if>Merge`. A route on the drop gate is
-  the default drop. A route whose gate has nothing behind it, or whose
-  `DstMAC` module is not connected to `<if>Merge`, is reported as broken,
-  so the controller replaces it.
+- **Reading.** `Read` makes three calls per interface: `dump` on
+  `<if>Routes`; `GetModuleInfo` on `<if>Routes`, whose output gates say
+  which gate leads to which `DstMAC` module; and `GetModuleInfo` on
+  `<if>Merge`, whose input gate lists every module connected to it. A route
+  maps to a next hop's MAC only if the whole path is right: its gate leads
+  to a `DstMAC` module, and that module leads to `<if>Merge`. A route on the
+  drop gate is the default drop. Any other route is reported as broken, so
+  the controller replaces it.
 - **Gate allocation with reuse.** The lowest free gate in `[0, 8190]`; 8191
-  stays the drop gate. A gate is in use if a `DstMAC` module is connected to
-  it *or* any route in the dump points to it, so a gate a broken route still
-  names is never given to another next hop: that would send the broken
-  route's traffic to the new next hop's MAC before the route is repaired. A
-  gate is freed when no route points to it and its `Update` module, if any,
-  is destroyed. The allocator is rebuilt from the dump and `<if>Routes`'
-  output gates on every read, so it adopts the `DstMAC` modules a previous
-  controller left behind.
+  stays the drop gate. A gate is in use if anything refers to it: a route in
+  the dump, or a connection from `<if>Routes`. So a gate a broken route
+  still names is never given to another next hop, which would send that
+  route's traffic to the new MAC before the route is repaired. The free
+  gates are worked out from each read, not remembered, so the controller
+  adopts the `DstMAC` modules a previous controller left behind.
 - **Order within a batch:**
   1. Graph additions: create each new `Update`, connect it to `<if>Merge`,
      connect `<if>Routes:<gate>` to it. BESS pauses the workers itself for
@@ -298,12 +297,12 @@ controller, and the controller can be tested against a fake.
   reconcile retries it. Retries and backoff happen outside the pause; the
   adapter never sleeps with the workers paused.
 - **No full resync.** Recovery after a restart or reconnect is an ordinary
-  reconcile against what `Read` returns: only the differences are applied,
-  under one pause. The table is never cleared to be rebuilt.
+  reconcile: only the differences are applied, under one pause. The table
+  is never cleared to be rebuilt.
 - **Connection.** One gRPC client. A move of the channel out of READY and
   back is treated as a possible `bessd` restart: wait until `<if>Routes`
   exists again ("module not found" is normal while the pod's `postStart`
-  script rebuilds the pipeline), then read and reconcile. The `SIGHUP` from
+  script rebuilds the pipeline), then reconcile. The `SIGHUP` from
   `up4.bess` is not needed; the Go controller logs it and ignores it.
 - **Version check.** At start, the adapter calls `dump` once. If `bessd`
   doesn't know the command, the controller exits with an error that says
@@ -324,15 +323,19 @@ slow path, with DPDK.
   outgoing interface explicitly (`IP_PKTINFO` with the interface index, or
   `SO_BINDTODEVICE`). PR 4 settles which, and what capability it needs in
   the container.
-- **Unresolved next hops** are re-probed on a timer.
-- **Resolved next hops that routes use are probed too,** on a timer about
-  as long as the kernel's reachable time, unless their entry is PERMANENT.
-  BESS forwards without the kernel, so its traffic never confirms a
-  neighbor; without a probe, an entry ages to STALE and stays there with
-  whatever MAC it last had, even if the gateway's MAC has changed. A probe
-  to a STALE entry makes the kernel check it again, so a changed MAC arrives
-  as a neighbor event soon after the entry goes STALE. This is the job the
-  `arping` sidecar does today, by pinging both gateways periodically.
+- **One rule decides what to probe:** each reconcile ends by probing every
+  next hop a route needs, resolved or not, unless its entry is PERMANENT or
+  it was probed within the last few seconds. The limit on how often only
+  keeps bursts of reconciles from flooding probes; nothing depends on it
+  for correctness. The safety timer's reconciles keep the probes regular
+  when nothing else happens.
+- **Why resolved next hops are probed too:** BESS forwards without the
+  kernel, so its traffic never confirms a neighbor. Without a probe, an
+  entry ages to STALE and stays there with whatever MAC it last had, even if
+  the gateway's MAC has changed. A probe to a STALE entry makes the kernel
+  check it again, so a changed MAC arrives as a neighbor event. This is the
+  job the `arping` sidecar does today, by pinging both gateways
+  periodically.
 
 A neighbor's MAC is an input to the desired state, so a changed MAC is one
 more reconcile. Once this is deployed, the `arping` sidecar has nothing to
@@ -343,10 +346,39 @@ do; it leaves the chart only after an image with the probe is pinned.
 - The controller takes the agent's flags for both inputs: `-config` for
   `upf.jsonc`, from which it reads the interface names, and `-bess` for the
   `bessd` address (default `localhost:10514`).
-- It serves its state over HTTP: desired, applied and unresolved routes, the
-  last read of the datapath and what it found, and recent errors. It exports
-  Prometheus counters for reconciles, reads that found a difference, and
-  refused operations.
+- It serves the last reconcile over HTTP: desired, applied and unresolved
+  routes, the difference it found and applied, and recent errors. It
+  exports Prometheus counters and timings for reconciles, reconciles that
+  found a difference, refused operations, and the duration of each step.
+
+### Performance
+
+Reading both sides on every reconcile trades a little work for having no
+state to keep correct. The design assumes what a UPF host has: a small main
+routing table on the watched interfaces, and neighbors bounded by the 512
+per attached network.
+
+- **Per reconcile:** a filtered kernel dump of a few thousand entries at
+  most, and three local gRPC reads per interface. Both are expected to take
+  milliseconds. Reads need no pause, so forwarding is not touched; only an
+  apply with a non-empty difference pauses the workers, as in any design.
+- **How often:** the short delay folds a burst of events into one
+  reconcile, so there are at most about ten a second, and almost none on a
+  quiet host. From a kernel change to BESS takes about the delay plus one
+  reconcile.
+- **Pressure points:**
+  - *Busy neighbor tables.* Every neighbor changes state over time
+    (REACHABLE to STALE about every 30 s by default), so a host with
+    hundreds of neighbors sees a steady stream of events. If that turns out
+    to cost too much, the first step is to ignore events that cannot change
+    the desired state, such as a state change with the same MAC. That is a
+    filter on what schedules a reconcile, not state the reconcile depends
+    on.
+  - *A very large routing table,* such as a full Internet table in the main
+    table. The kernel walks the whole table to filter it, so each dump would
+    cost much more. This design does not target such a host.
+- **Measured in PR 4:** the time of each step, on the upf-testbed, with the
+  full 512 neighbors on an attached network.
 
 ### Placement
 
@@ -375,7 +407,7 @@ this plan replaces alive as a second code path.
 
 | Bug on main (from the #1292 review) | Answered by |
 |---|---|
-| After a `bessd` restart, every BESS call fails until `routectl` restarts | Reconnect on channel state, then read and reconcile (2, 4) |
+| After a `bessd` restart, every BESS call fails until `routectl` restarts | Reconnect on channel state, then reconcile, which reads BESS afresh (2, 4) |
 | `Update` module destroyed under the wrong name, so it leaks | Naming in one function (4) |
 | A gateway's changed MAC is never applied; `RTM_DELNEIGH` not handled | MAC is an input to desired state (1, 5) |
 | The `scapy` probe doesn't create a kernel neighbor entry | Probe through the kernel (5) |
@@ -391,6 +423,15 @@ this plan replaces alive as a second code path.
 
 ## Alternatives considered
 
+- **Incremental state: a mirror of the kernel kept current by events, and
+  the last BESS read kept between reconciles.** Each reconcile would then
+  need no reads. But the mirror has to be built without missing changes
+  made during the start-up dump (subscribe first, buffer, replay) and
+  re-dumped on a timer in case an event was lost, and the kept BESS state
+  can drift for the reasons section 2 gives. An earlier draft of this plan
+  had both. Rejected in favour of reading both sides on every reconcile; if
+  measurements ever call for less work, a filter on events comes first (see
+  "Performance").
 - **A record kept only by the controller** (the first draft of this plan).
   The controller would keep a ledger of what it applied and could check only
   the module graph against BESS, not the routes. A missing, stale or
@@ -437,9 +478,10 @@ this plan replaces alive as a second code path.
    workers forward safe without a pause? To be settled in the `dump` PR; if
    either answer is no, `IPLookup` keeps its own copy (see "Alternatives
    considered").
-4. **Reconcile pacing.** How long to collect netlink events before
-   reconciling (a short debounce, on the order of 100 ms, is the starting
-   point), and how often to read the datapath (30 s is the starting point).
+4. **Reconcile pacing.** How long to wait after an event before reconciling
+   (on the order of 100 ms is the starting point), how often the safety
+   timer reconciles (30 s), and how recently a next hop may have been probed
+   before it is skipped (a few seconds).
 5. **The status port** for the HTTP state, and whether metrics share it.
 6. **Rollback.** The Go controller adopts the Python's state, but the Python
    does not adopt the Go controller's (that is one of its bugs). Rolling back
@@ -453,10 +495,11 @@ IPv6 routes are out of scope, as they are today.
 - **`dump`:** a BESS module test (`bess/bessctl/module_tests/iplookup.py`)
   that adds, replaces, deletes and clears routes, including the default, and
   checks that `dump` reports exactly the table.
-- **Controller:** table-driven traces against a fake datapath: kernel state
-  and events in, datapath operations out. Each controller-side bug in the
-  table above is a case, and so is a datapath read that differs from what
-  the controller last applied.
+- **Controller:** table-driven cases against a fake datapath: kernel tables
+  and datapath contents in, datapath operations out. Because a reconcile
+  keeps nothing between runs, each case is one reconcile, with no history
+  to set up. Each controller-side bug in the table above is a case, and so
+  is a datapath that differs from what the controller applied last time.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
   `dump`), `Update`, the module graph and pause state. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
@@ -467,9 +510,9 @@ IPv6 routes are out of scope, as they are today.
   neighbors added through netlink. Like `ci/veth-transport.sh` in
   `krsna1729/upf`, it checks what reaches a peer through a MAC change and a
   removed gateway. It also checks that the same gateway address on both
-  interfaces resolves on each, that events during the start-up dump are not
-  lost, and that a MAC change behind an idle, STALE neighbor is picked up by
-  the refresh probe.
+  interfaces resolves on each, that a change made during a dump is picked
+  up by the next reconcile, and that a MAC change behind an idle, STALE
+  neighbor is picked up through the probe.
 - **Parity:** the trace harness bgrewell offered (27 scenarios on a UPF
   host's kernel tables, twelve of them recording where main differs from the
   intent), run against both implementations.
@@ -484,9 +527,9 @@ IPv6 routes are out of scope, as they are today.
    `module_msg.proto`, regenerated Go and Python bindings, and its module
    test. It is useful on its own: `bessctl` can show a route table for the
    first time.
-3. **PR 2: the controller.** `pkg/routectl`: kernel mirror types, desired
-   state, applied state, diff, the `Datapath` interface and a fake. No
-   netlink, no BESS.
+3. **PR 2: the controller.** `pkg/routectl`: the kernel and datapath
+   types, desired state from the kernel's tables, the diff, the probe rule,
+   the `Datapath` interface and a fake. No netlink, no BESS.
 4. **PR 3: the BESS adapter.** `pkg/routectl/bess` and the `pkg/fake_bess`
    extensions.
 5. **PR 4: the kernel source and the binary.** `pkg/routectl/kernel` (adds
