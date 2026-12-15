@@ -195,9 +195,13 @@ The rules, written down once:
   wins, as it does in the kernel. Routes with equal metrics are treated as
   a multipath route (open question 1).
 - **Routes without a gateway** are attached networks if their prefix length
-  is non-zero and their scope is not host. Each neighbor on that interface
+  is non-zero and their scope is not host. A neighbor on that interface
   inside the network, with a usable MAC, gets a `/32` route to itself, up to
-  512 per network.
+  512 per network, but only if the attached network is the route the kernel
+  would choose for that address: the most specific main-table route that
+  contains it. Otherwise a more specific gateway route covers the address
+  (say `10.0.0.128/25 via 10.0.0.1` inside `10.0.0.0/24`), and a `/32` to
+  the neighbor would send its traffic around that gateway.
 - **The default route:** `0.0.0.0/0` via a gateway maps to that gateway. With
   no kernel default route, `0.0.0.0/0` maps to the drop gate (8191), as
   `ports.py` sets it up.
@@ -592,8 +596,9 @@ IPv6 routes are out of scope, as they are today.
   and datapath contents in, datapath operations out. Because a reconcile
   keeps nothing between runs, each case is one reconcile, with no history
   to set up. Each controller-side bug in the table above is a case, and so
-  is a datapath holding routes the controller never set, or lacking ones it
-  did.
+  are a datapath holding routes the controller never set, or lacking ones
+  it did, and a neighbor inside an attached network but under a more
+  specific gateway route, which gets no `/32`.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
   `dump` and `apply`), `Update` and the module graph. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
