@@ -203,6 +203,11 @@ func (b *bess) SendEndMarkers(endMarkerList *[][]byte) error {
 	return nil
 }
 
+// AddSliceInfo installs the slice meter, one entry per direction. It returns nil only when
+// the datapath confirmed both, an errUnconfirmed when an entry was not answered and may or
+// may not be installed, even if the other was refused, and another error when every entry
+// sent was answered and one was refused. The entries are separate commands, so after an
+// error the meter of one direction may still have changed.
 func (b *bess) AddSliceInfo(sliceInfo *SliceInfo) error {
 	var sliceMeterConfig SliceMeterConfig
 	sliceMeterConfig.N6RateBps = sliceInfo.uplinkMbr
@@ -217,21 +222,23 @@ func (b *bess) AddSliceInfo(sliceInfo *SliceInfo) error {
 
 	b.addSliceMeter(ctx, done, sliceMeterConfig)
 
-	completed, succeeded, _ := b.GRPCJoin(1, Timeout, done)
+	completed, succeeded, confirmed := b.GRPCJoin(1, Timeout, done)
 
-	if !completed || !succeeded {
+	// A batch that timed out is not confirmed, and neither is one that completed with a
+	// failed RPC, which the join counts as succeeded. This goes first: a batch can hold both
+	// a lost command and a refused one, and a refusal alone would hide the lost one.
+	switch {
+	case !completed || !confirmed:
 		logger.BessLog.Errorln(errGRPCCallFailed)
-	}
 
-	// Reject only a batch that completed and reported a failure: a timeout leaves an
-	// unknown state and has never been reported here. Without this the handler that
-	// serves the slice configuration was told the meter had been applied whatever the
-	// datapath answered, which is the same defect this change fixes one layer down.
-	if completed && !succeeded {
+		return fmt.Errorf("slice meter: %w", errUnconfirmed)
+	case !succeeded:
+		logger.BessLog.Errorln(errGRPCCallFailed)
+
 		return ErrOperationFailedWithReason("slice meter", "the datapath refused the meter")
+	default:
+		return nil
 	}
-
-	return nil
 }
 
 // SendMsgToUPF programs a session's rules as one batch and reports the PFCP cause the

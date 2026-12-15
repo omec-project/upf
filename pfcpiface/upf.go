@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/omec-project/upf-epc/logger"
@@ -52,6 +53,7 @@ type upf struct {
 	peers             []string
 	dnn               string
 	reportNotifyChan  chan uint64
+	sliceMu           sync.Mutex // serializes addSliceInfo; protects sliceInfo
 	sliceInfo         *SliceInfo
 	readTimeout       time.Duration
 	fteidGenerator    *FTEIDGenerator
@@ -92,14 +94,24 @@ func (u *upf) isConnected() bool {
 	return u.IsConnected(&u.accessIP)
 }
 
+// addSliceInfo installs the slice meter and records the slice once the datapath has confirmed
+// the meter. On an error the record keeps the last slice that was confirmed. Slices are
+// installed one at a time, so that the meters and the record are all of the same one.
 func (u *upf) addSliceInfo(sliceInfo *SliceInfo) error {
 	if sliceInfo == nil {
 		return ErrInvalidArgument("sliceInfo", sliceInfo)
 	}
 
+	u.sliceMu.Lock()
+	defer u.sliceMu.Unlock()
+
+	if err := u.AddSliceInfo(sliceInfo); err != nil {
+		return err
+	}
+
 	u.sliceInfo = sliceInfo
 
-	return u.AddSliceInfo(sliceInfo)
+	return nil
 }
 
 // The hostname and the resolver fqdnHostname uses. Variables so tests can

@@ -99,7 +99,11 @@ func (p *PFCPIface) setUp(ctx context.Context) error {
 
 	httpMux := http.NewServeMux()
 
-	setupConfigHandler(httpMux, p.upf)
+	if p.conf.CPIface.EnableSliceConfigAPI {
+		logger.PfcpLog.Warnln("slice config API enabled: anyone who can reach", p.httpEndpoint,
+			"can change the slice meter")
+		setupConfigHandler(httpMux, p.upf)
+	}
 
 	p.uc, p.nc, err = setupProm(httpMux, p.upf, p.node)
 	if err != nil {

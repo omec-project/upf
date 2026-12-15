@@ -15,6 +15,9 @@ var (
 	errInvalidOperation = errors.New("invalid operation")
 	errFailed           = errors.New("failed")
 	errUnsupported      = errors.New("unsupported")
+	// errUnconfirmed is an operation the datapath did not answer, so whether it took effect
+	// is unknown.
+	errUnconfirmed = errors.New("not confirmed by the datapath")
 )
 
 func ErrUnsupported(what string, value any) error {

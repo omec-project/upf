@@ -168,6 +168,8 @@
         // [Optional] Below parameters
         "dnn": "internet",
         "http_port": "8080",
+        // Serve the unauthenticated HTTP API that changes the slice meter at runtime
+        // "enable_slice_config_api": false,
         "enable_ue_ip_alloc": false,
         // "use_fqdn": "true",
         // "hostname": "upf-0",
