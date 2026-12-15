@@ -80,7 +80,8 @@ the distribution's DPDK (`libdpdk-dev`), and on DPDK 19.11 and later
 in an `rte_rib` and builds its fast lookup table from it. `rte_rib` can be
 walked (`rte_fib_get_rib`, `rte_rib_get_nxt`). The default route is the
 one exception: `IPLookup` keeps `0.0.0.0/0` outside the FIB, as
-`default_gate_`, and deleting it sets the default back to the drop gate. Since BESS is now part of this repository (#1224), the missing command
+`default_gate_`, and deleting it sets the default back to the drop gate.
+Since BESS is now part of this repository (#1224), the missing command
 can be added here.
 
 ## Design
@@ -323,6 +324,26 @@ this plan replaces alive as a second code path.
   changes in the same call and sees every writer, but it is still a copy.
   Walking the RIB reads DPDK's own record. The copy is the fallback if the
   RIB walk turns out not to be usable (open question 3).
+- **No route controller: a BESS router module with static routes and its own
+  neighbor resolution**, the approach in
+  [`krsna1729/upf`](https://github.com/krsna1729/upf) and its BESS fork
+  (linked from #1292). A new BESS `Router` module replaces `IPLookup` and the
+  per-next-hop `Update` modules; routes are static deployment configuration,
+  mostly a default route per interface domain; and the module resolves
+  neighbors itself with ARP and IPv6 Neighbor Discovery, so neither the
+  kernel's tables nor `arping` are involved
+  ([docs/router.md](https://github.com/krsna1729/upf/blob/main/docs/router.md)).
+  It removes route control rather than rewriting it. It is not this step
+  because it depends on that fork's new module and its rebuilt control plane
+  (pipeline resources that change in transactions and can be read back), which
+  cannot be taken into this repository's BESS piece by piece, and because it
+  changes where routes come from: today's deployments take them from the pod's
+  kernel routing table. Neighbor resolution in the datapath remains a possible
+  later step. This plan takes two things from it: its Router fails closed,
+  dropping and counting traffic to an unresolved next hop (a data point for
+  open question 2), and its network-namespace tests check a peer's packet
+  capture through a MAC change and a removed gateway (a model for the
+  kernel-source and hardware tests).
 
 ## Open questions
 
@@ -331,7 +352,8 @@ this plan replaces alive as a second code path.
    The Python's behavior here is undefined.
 2. **A neighbor that fails.** When a programmed next hop's entry goes to
    FAILED or is deleted, keep the last MAC until the route goes, or withdraw
-   the route so its traffic falls to the default? Today the Python keeps it.
+   the route so its traffic falls to the default? Today the Python keeps it;
+   the router in `krsna1729/upf` fails closed (see "Alternatives considered").
 3. **The RIB walk.** Is the `rte_rib` iteration API stable (not marked
    experimental) in the DPDK the bess image uses, and is walking it while
    workers forward safe without a pause? To be settled in the `dump` PR; if
@@ -363,7 +385,9 @@ IPv6 routes are out of scope, as they are today.
   behind it, reconnect, and checking that nothing is applied to `IPLookup`
   while unpaused.
 - **Kernel source:** a Linux-only test in a network namespace, with routes and
-  neighbors added through netlink.
+  neighbors added through netlink. Like `ci/veth-transport.sh` in
+  `krsna1729/upf`, it checks what reaches a peer through a MAC change and a
+  removed gateway.
 - **Parity:** the trace harness bgrewell offered (27 scenarios on a UPF
   host's kernel tables, twelve of them recording where main differs from the
   intent), run against both implementations.
