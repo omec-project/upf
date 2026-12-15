@@ -203,19 +203,26 @@ The rules, written down once:
   contains it. Otherwise a more specific gateway route covers the address
   (say `10.0.0.128/25 via 10.0.0.1` inside `10.0.0.0/24`), and a `/32` to
   the neighbor would send its traffic around that gateway.
-- **The default route:** `0.0.0.0/0` via a gateway maps to that gateway. With
-  no kernel default route, `0.0.0.0/0` maps to the drop gate, as `ports.py`
-  sets it up. In this plan "the drop gate" means gate 8191 of `<if>Routes`,
-  which `ports.py` connects to the `<if>bad_route` sink; it is an ordinary
-  gate that drops only because of that connection.
+- **The default route:** desired state always holds `0.0.0.0/0` on every
+  watched interface, and the controller sets it but never deletes it. Via a
+  gateway with a usable MAC, it maps to that gateway. With no kernel default
+  route, or one whose gateway is not resolved yet, it maps to the drop gate,
+  as `ports.py` sets it up. In this plan "the drop gate" means gate 8191 of
+  `<if>Routes`, which `ports.py` connects to the `<if>bad_route` sink; it is
+  an ordinary gate that drops only because of that connection. Deleting
+  `0.0.0.0/0` would not remove it: `IPLookup` would fall back to its
+  built-in drop, 8192, and `dump` would still report the route, so every
+  reconcile would find it again. `dump` reports a default on 8192 like any
+  route on a gate with nothing behind it, as broken, so the next reconcile
+  sets it to the drop gate or the gateway.
 - **Neighbors** are keyed by (interface, address), so the same gateway
   address on both interfaces is two neighbors. A neighbor's MAC is usable in
   the kernel states REACHABLE, STALE, DELAY, PROBE and PERMANENT. A neighbor
   that is FAILED or gone has no usable MAC; what then happens to its routes
   is open question 2.
 - **Unresolved next hops:** a route whose next hop has no usable MAC is not
-  programmed. It is reported as unresolved and its next hop is probed (see
-  section 5).
+  programmed, except the default route (above). It is reported as
+  unresolved and its next hop is probed (see section 5).
 
 ### 2. Applied state is read from BESS
 
@@ -628,8 +635,10 @@ IPv6 routes are out of scope, as they are today.
   keeps nothing between runs, each case is one reconcile, with no history
   to set up. Each controller-side bug in the table above is a case, and so
   are a datapath holding routes the controller never set, or lacking ones
-  it did, and a neighbor inside an attached network but under a more
-  specific gateway route, which gets no `/32`.
+  it did; a neighbor inside an attached network but under a more specific
+  gateway route, which gets no `/32`; and a default route whose gateway is
+  unresolved, or a default found on BESS's built-in drop, both of which end
+  on the drop gate after one reconcile and need nothing after that.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
   `dump` and `apply`), `Update` and the module graph. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
