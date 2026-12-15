@@ -215,11 +215,13 @@ The rules, written down once:
   reconcile would find it again. `dump` reports a default on 8192 like any
   route on a gate with nothing behind it, as broken, so the next reconcile
   sets it to the drop gate or the gateway.
-- **Neighbors** are keyed by (interface, address), so the same gateway
-  address on both interfaces is two neighbors. A neighbor's MAC is usable in
-  the kernel states REACHABLE, STALE, DELAY, PROBE and PERMANENT. A neighbor
-  that is FAILED or gone has no usable MAC; what then happens to its routes
-  is open question 2.
+- **Neighbors** are keyed by (interface, address), so the same gateway address
+  on both interfaces is two neighbors. A neighbor's MAC is usable when the
+  entry has one and is in the kernel state REACHABLE, STALE, DELAY, PROBE,
+  PERMANENT or NOARP. NOARP entries are set up so that the kernel never checks
+  that the neighbor answers, and the Python uses their MAC today. A neighbor
+  that is FAILED or gone has no usable MAC; what then happens to its routes is
+  open question 2.
 - **Unresolved next hops:** a route whose next hop has no usable MAC is not
   programmed, except the default route (above). It is reported as
   unresolved and its next hop is probed (see section 5).
@@ -430,10 +432,10 @@ slow path, with DPDK.
   the container.
 - **One rule decides what to probe:** each reconcile ends by probing every
   next hop a route needs, resolved or not, unless its entry is PERMANENT or
-  it was probed within the last few seconds. The limit on how often only
-  keeps bursts of reconciles from flooding probes; nothing depends on it
-  for correctness. The safety timer's reconciles keep the probes regular
-  when nothing else happens.
+  NOARP (the kernel does not check those) or it was probed within the last few
+  seconds. The limit on how often only keeps bursts of reconciles from
+  flooding probes; nothing depends on it for correctness. The safety timer's
+  reconciles keep the probes regular when nothing else happens.
 - **Why resolved next hops are probed too:** BESS forwards without the
   kernel, so its traffic never confirms a neighbor. Without a probe, an
   entry ages to STALE and stays there with whatever MAC it last had, even if
