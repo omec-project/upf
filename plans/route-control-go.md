@@ -112,7 +112,7 @@ departs from them in four places, each on purpose.
 | #1292 | This plan | Why |
 |---|---|---|
 | Port the cache and retry behavior of `route_control.py` (phase 6) | Rewrite, using the Python as a guide to what to program | The review on #1292 found that most of the open bugs come from that behavior and the structure around it; a port would carry them across |
-| An event source feeding a manager (section 10) | A reconciler that computes desired state from the whole kernel mirror | A missed or reordered event is corrected by the next reconcile instead of being lost |
+| An event source feeding a manager (section 10) | A reconciler that computes desired state from the whole kernel mirror | The order of events doesn't matter, and a periodic re-dump of the kernel bounds how long a lost event can leave BESS wrong |
 | Route control inside the Go agent process (sections 10, 13 and 17) | A separate `routectl` binary in the pfcp image, in its own container | The agent clears every session table in BESS when it starts, so a route-control crash inside the agent would end every session; a separate container keeps today's isolation |
 | Port the Python's unresolved-ARP handling | Resolve next hops through the kernel, with a UDP probe | The kernel then owns neighbor state; the `arping` sidecar is no longer needed |
 
@@ -152,10 +152,20 @@ mirror and runs a reconcile. There are no locks around controller state.
 ### 1. Desired state comes from the kernel
 
 The controller keeps a mirror of the kernel's routes and neighbors for the
-watched interfaces: a full dump at start, netlink events after, and a fresh
-dump whenever the subscription reports an error or overflow. Every reconcile
-computes the desired BESS state from the whole mirror, so a missed or
-reordered event is corrected by the next reconcile instead of being lost.
+watched interfaces:
+
+- **At start,** it subscribes to route and neighbor events first, then dumps
+  the tables, buffering the events that arrive during the dump and applying
+  them after it. A change made while the dump runs is then in the mirror
+  either way.
+- **After that,** events keep the mirror current.
+- **A fresh dump,** done the same way, replaces the mirror whenever the
+  subscription reports an error or overflow, and on a timer. The timer
+  bounds how long a lost or misapplied event can leave the mirror wrong.
+
+Every reconcile computes the desired BESS state from the whole mirror rather
+than from the event that triggered it, so the order in which events arrive
+doesn't matter, and once the mirror is right again so is BESS.
 
 The rules, written down once:
 
@@ -254,14 +264,22 @@ controller, and the controller can be tested against a fake.
 - **Naming in one place.** `<if>Routes`, `<if>DstMAC<12 hex digits>` and
   `<if>Merge`, unchanged from today, built by one function each. A module is
   destroyed under the name it was created with.
-- **Reading.** `Read` combines `dump` on `<if>Routes` with `GetModuleInfo`:
-  a route whose gate leads to a `DstMAC` module maps to that module's MAC; a
-  route on the drop gate is the default drop; a route on a gate with nothing
-  behind it is reported as broken, so the controller replaces it.
+- **Reading.** `Read` combines `dump` on `<if>Routes` with `GetModuleInfo`
+  on `<if>Routes` and on each `DstMAC` module. A route maps to a next hop's
+  MAC only if the whole path is right: its gate leads to a `DstMAC` module,
+  and that module's output leads to `<if>Merge`. A route on the drop gate is
+  the default drop. A route whose gate has nothing behind it, or whose
+  `DstMAC` module is not connected to `<if>Merge`, is reported as broken,
+  so the controller replaces it.
 - **Gate allocation with reuse.** The lowest free gate in `[0, 8190]`; 8191
-  stays the drop gate. A gate is freed when its `Update` module is destroyed.
-  The allocator is rebuilt from `<if>Routes`' output gates on every read, so
-  it adopts the `DstMAC` modules a previous controller left behind.
+  stays the drop gate. A gate is in use if a `DstMAC` module is connected to
+  it *or* any route in the dump points to it, so a gate a broken route still
+  names is never given to another next hop: that would send the broken
+  route's traffic to the new next hop's MAC before the route is repaired. A
+  gate is freed when no route points to it and its `Update` module, if any,
+  is destroyed. The allocator is rebuilt from the dump and `<if>Routes`'
+  output gates on every read, so it adopts the `DstMAC` modules a previous
+  controller left behind.
 - **Order within a batch:**
   1. Graph additions: create each new `Update`, connect it to `<if>Merge`,
      connect `<if>Routes:<gate>` to it. BESS pauses the workers itself for
@@ -294,11 +312,27 @@ controller, and the controller can be tested against a fake.
 ### 5. Neighbors through the kernel
 
 To resolve a next hop, the controller sends one UDP datagram to it (to the
-discard port) from an ordinary socket. The kernel has to resolve the address
-to send it, so it creates the neighbor entry and solicits; the controller
-learns the MAC from the neighbor event like any other. This needs no
-capabilities, and works with af_packet and, over the slow path, with DPDK.
-An unresolved next hop is re-probed on a timer.
+discard port). The kernel has to resolve the address to send it, so it
+creates the neighbor entry and solicits; the controller learns the MAC from
+the neighbor event like any other. This works with af_packet and, over the
+slow path, with DPDK.
+
+- **Each probe names its interface.** A datagram sent to an address alone
+  leaves by whichever interface the kernel's routing picks, so when the same
+  gateway address is on both interfaces, every probe would leave by one of
+  them and the other neighbor would never resolve. The probe sets the
+  outgoing interface explicitly (`IP_PKTINFO` with the interface index, or
+  `SO_BINDTODEVICE`). PR 4 settles which, and what capability it needs in
+  the container.
+- **Unresolved next hops** are re-probed on a timer.
+- **Resolved next hops that routes use are probed too,** on a timer about
+  as long as the kernel's reachable time, unless their entry is PERMANENT.
+  BESS forwards without the kernel, so its traffic never confirms a
+  neighbor; without a probe, an entry ages to STALE and stays there with
+  whatever MAC it last had, even if the gateway's MAC has changed. A probe
+  to a STALE entry makes the kernel check it again, so a changed MAC arrives
+  as a neighbor event soon after the entry goes STALE. This is the job the
+  `arping` sidecar does today, by pinging both gateways periodically.
 
 A neighbor's MAC is an input to the desired state, so a changed MAC is one
 more reconcile. Once this is deployed, the `arping` sidecar has nothing to
@@ -426,12 +460,16 @@ IPv6 routes are out of scope, as they are today.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
   `dump`), `Update`, the module graph and pause state. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
-  behind it, reconnect, and checking that nothing is applied to `IPLookup`
-  while unpaused.
+  behind it, a `DstMAC` module not connected to `<if>Merge`, a broken
+  route's gate never being given to another next hop, reconnect, and
+  checking that nothing is applied to `IPLookup` while unpaused.
 - **Kernel source:** a Linux-only test in a network namespace, with routes and
   neighbors added through netlink. Like `ci/veth-transport.sh` in
   `krsna1729/upf`, it checks what reaches a peer through a MAC change and a
-  removed gateway.
+  removed gateway. It also checks that the same gateway address on both
+  interfaces resolves on each, that events during the start-up dump are not
+  lost, and that a MAC change behind an idle, STALE neighbor is picked up by
+  the refresh probe.
 - **Parity:** the trace harness bgrewell offered (27 scenarios on a UPF
   host's kernel tables, twelve of them recording where main differs from the
   intent), run against both implementations.
