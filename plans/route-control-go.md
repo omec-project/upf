@@ -429,7 +429,7 @@ this plan replaces alive as a second code path.
   made during the start-up dump (subscribe first, buffer, replay) and
   re-dumped on a timer in case an event was lost, and the kept BESS state
   can drift for the reasons section 2 gives. An earlier draft of this plan
-  had both. Rejected in favour of reading both sides on every reconcile; if
+  had both. Rejected in favor of reading both sides on every reconcile; if
   measurements ever call for less work, a filter on events comes first (see
   "Performance").
 - **A record kept only by the controller** (the first draft of this plan).
