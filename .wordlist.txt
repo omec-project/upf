@@ -6,14 +6,17 @@ aether
 aetherproject
 Aether
 allocatable
+allocator
 AMI
 API
 APIs
 APN
 AVX
+backoff
 bb
 bess
 bessctl
+bgrewell
 busypoll
 BUIDKIT
 BuildKit
@@ -23,6 +26,7 @@ config
 cpus
 cpuset
 CPUs
+datagram
 datagrams
 datapath
 Datapath
@@ -30,6 +34,7 @@ datapaths
 DDN
 DDNs
 DDP
+debounce
 Dependabot
 dev
 devbind
@@ -57,6 +62,7 @@ FARs
 fb
 github
 gNB
+goroutine
 gRPC
 GTP
 GTPu
@@ -86,6 +92,7 @@ linux
 localhost
 loopback
 lports
+MACs
 Makefile
 MAKEFLAGS
 MBR
@@ -93,11 +100,13 @@ md
 memlock
 Microbenchmarks
 multicast
+multipath
 namespace
 namespaces
 Natting
 natting
 netdev
+netlink
 NIC
 NICs
 NodeID
@@ -106,6 +115,7 @@ nproc
 omec
 ONF
 ONFConnect
+OnRamp
 OpenSSF
 pci
 PCI
@@ -128,6 +138,8 @@ QER
 qid
 QoS
 README
+resync
+resyncs
 RSS
 runtime
 rebase
@@ -152,6 +164,8 @@ td
 TEID
 TRex
 STL
+unicast
+unpaused
 uplink
 venv
 ulimit
