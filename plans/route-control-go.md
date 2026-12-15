@@ -119,9 +119,12 @@ learned since, and departs from them in four places, each on purpose.
 | Route control inside the Go agent process (sections 10, 13 and 17) | A separate `routectl` binary in the pfcp image, in its own container | The agent clears every session table in BESS when it starts, so a route-control crash inside the agent would end every session; a separate container keeps today's isolation |
 | Port the Python's unresolved-ARP handling | Resolve next hops through the kernel, with a UDP probe | The kernel then owns neighbor state; the `arping` sidecar is no longer needed |
 
-The plan also adds one thing #1292 does not cover: an `IPLookup` `dump`
-command. Keeping applied state apart from desired state only helps if the
-applied state can be read, and `IPLookup` could not report its routes.
+The plan also adds two things #1292 does not cover, both `IPLookup`
+commands. `dump`: keeping applied state apart from desired state only helps
+if the applied state can be read, and `IPLookup` could not report its
+routes. `apply`: a batch of route changes made in one call, with BESS
+pausing and resuming the workers inside it, so no client ever holds the
+workers paused (section 4).
 
 The interface differs in form from section 10's `UpsertRoute`,
 `DeleteRoute`, `UpsertNeighbor` and `DeleteNeighbor`, but not in intent: a
@@ -152,7 +155,7 @@ reconnect      --> reconcile                  v
                                  1. dump kernel routes and neighbors
                                  2. read BESS (dump, GetModuleInfo, ListModules)
                                  3. diff desired against applied
-                                 4. apply: graph, one pause, graph
+                                 4. apply: graph, one apply call, graph
                                  + probe next hops that routes use
 ```
 
@@ -312,13 +315,12 @@ controller, and the controller can be tested against a fake.
      connect `<if>Routes:<gate>` to it, and reconnect any `DstMAC` module the
      read found cut off from `<if>Merge`. BESS pauses the workers itself for
      these where it needs to (`bessctl.cc`), and a new module has no worker.
-  2. One `PauseAll`, the `IPLookup` adds and deletes, one `ResumeAll`. A
-     route is set only if its next hop's path is complete: every step 1
-     operation it depends on succeeded, or the read found the path already
-     in place. Otherwise the route is left as it is, still working on its
-     old path, and the next reconcile tries again. `IPLookup`'s `add`,
-     `delete` and `clear` are thread-unsafe and BESS refuses them while a
-     worker can reach the module, so this pause is required.
+  2. One `IPLookup` `apply` call per interface, carrying the batch's route
+     adds and deletes. A route is set only if its next hop's path is
+     complete: every step 1 operation it depends on succeeded, or the read
+     found the path already in place. Otherwise the route is left as it
+     is, still working on its old path, and the next reconcile tries again.
+     `apply` reports the result of each add and delete.
   3. Graph removals: destroy each `DstMAC` module that the read at the start
      of this reconcile found unused (no route in the dump points to it) and
      that no desired route needs. A module this batch has only just emptied
@@ -326,6 +328,23 @@ controller, and the controller can be tested against a fake.
      confirms nothing points to it. So a route change that failed, or whose
      outcome is uncertain, never leads to a module still in use being
      destroyed.
+- **The pause lives inside one BESS call.** `IPLookup`'s `add`, `delete` and
+  `clear` are thread-unsafe, and BESS refuses them while a worker can reach
+  the module, so route changes need the workers paused. The Python brackets
+  them with `PauseAll` and `ResumeAll`, two separate calls: if the controller
+  crashes or loses its connection between them, forwarding stays paused
+  (`bess/core/bessctl.cc`), and nothing in the difference the next reconcile
+  reads would resume it. A controller that resumes on start-up to recover
+  cannot tell its own pause from one by another client, such as `bessctl`
+  pausing the workers while it builds the pipeline, and resuming then would
+  start a half-built pipeline. So the Go controller never calls `PauseAll` or
+  `ResumeAll`. The new `apply` command pauses the workers that are running for
+  the length of the call and resumes exactly those, using the `WorkerPauser`
+  BESS already uses for its graph edits (`bess/core/worker.h`). A crash, a
+  canceled context or a dropped connection cannot leave forwarding paused, and
+  workers someone else paused stay paused. The pause also lasts only as long
+  as the route changes themselves. Because it pauses the workers itself,
+  `apply` is registered as safe to run while they run.
 - **Errors.** "Already exists" on create, and "already connected" on connect
   when `GetModuleInfo` shows the expected peer, are success (adoption). Any
   other error ends that operation and anything in the batch that depends on
@@ -333,16 +352,17 @@ controller, and the controller can be tested against a fake.
   reconcile, with backoff; the difference that reconcile reads is the retry.
   Nothing waits or sleeps with the workers paused.
 - **No full resync.** Recovery after a restart or reconnect is an ordinary
-  reconcile: only the differences are applied, under one pause. The table
+  reconcile: only the differences are applied, in one `apply` call. The table
   is never cleared to be rebuilt.
 - **Connection.** One gRPC client. A move of the channel out of READY and
   back is treated as a possible `bessd` restart: wait until `<if>Routes`
   exists again ("module not found" is normal while the pod's `postStart`
   script rebuilds the pipeline), then reconcile. The `SIGHUP` from
   `up4.bess` is not needed; the Go controller logs it and ignores it.
-- **Version check.** At start, the adapter calls `dump` once. If `bessd`
-  doesn't know the command, the controller exits with an error that says
-  the bess image is older than the pfcp image (see "Versions" below).
+- **Version check.** At start, the adapter calls `dump`, and `apply` with
+  an empty batch, once each. If `bessd` doesn't know either command, the
+  controller exits with an error that says the bess image is older than the
+  pfcp image (see "Versions" below).
 
 ### 5. Neighbors through the kernel
 
@@ -429,16 +449,16 @@ route-control panic inside the agent would end every session, where a
 Code layout: `pkg/routectl` for the controller and the datapath interface,
 `pkg/routectl/bess` for the adapter, `pkg/routectl/kernel` for the kernel
 side (dumps, the event subscription and probes), `cmd/routectl` for the
-binary. `pkg/fake_bess` gains the `IPLookup`
-(including `dump`), `Update`, graph and pause operations the adapter needs.
+binary. `pkg/fake_bess` gains the `IPLookup` (including `dump` and
+`apply`), `Update` and graph operations the adapter needs.
 
 ### Versions
 
-The Go controller needs a `bessd` with `dump`. The chart sets the bess and
-pfcp image tags separately, so a newer pfcp image could meet an older bess
-image. Both images are built and released together from this repository, so
-the plan requires matching versions rather than carrying a fallback: the
-adapter checks for `dump` at start and fails with a clear error. The
+The Go controller needs a `bessd` with `dump` and `apply`. The chart sets the
+bess and pfcp image tags separately, so a newer pfcp image could meet an older
+bess image. Both images are built and released together from this repository,
+so the plan requires matching versions rather than carrying a fallback: the
+adapter checks for both commands at start and fails with a clear error. The
 alternative, a fallback to a controller-kept record, would keep the design
 this plan replaces alive as a second code path.
 
@@ -451,7 +471,7 @@ this plan replaces alive as a second code path.
 | A gateway's changed MAC is never applied; `RTM_DELNEIGH` not handled | MAC is an input to desired state (1, 5) |
 | The `scapy` probe doesn't create a kernel neighbor entry | Probe through the kernel (5) |
 | A `routectl` restart retries an "already connected" error with workers paused | BESS read on every reconcile, so the existing graph is adopted (2, 4) |
-| Every retry loop sleeps with the workers paused | Retries outside the pause (4) |
+| Every retry loop sleeps with the workers paused | The pause lasts one BESS call, which never retries or sleeps (4) |
 | Output gates are never reused | Gate allocation with reuse (4) |
 | The same gateway on both interfaces lands on an empty gate | Neighbors keyed by (interface, address); each probe names its interface (1, 5) |
 | A default route in another table deletes the main default | Main table only (1) |
@@ -471,6 +491,14 @@ this plan replaces alive as a second code path.
   had both. Rejected in favor of reading both sides on every reconcile; if
   measurements ever call for less work, a filter on events comes first (see
   "Performance").
+- **`PauseAll` and `ResumeAll` from the controller, with recovery.** The
+  controller would always send `ResumeAll` after a batch, from a context
+  that a canceled batch cannot cancel, and on start-up or reconnect would
+  resume workers it finds paused. That narrows the window but cannot close
+  it: a crash between the two calls still leaves forwarding paused until
+  the next start, and resuming at start-up cannot tell this controller's
+  pause from `bessctl`'s while it builds the pipeline. Rejected in favor of
+  `apply`, which keeps the pause inside one BESS call.
 - **A record kept only by the controller** (the first draft of this plan).
   The controller would keep a ledger of what it applied and could check only
   the module graph against BESS, not the routes. A missing, stale or
@@ -521,11 +549,13 @@ this plan replaces alive as a second code path.
    route's traffic to the old gateway. Doing (a) correctly means
    remembering each route's gateway between reconciles, which this design
    otherwise avoids.
-3. **The RIB walk.** Is the `rte_rib` iteration API stable (not marked
-   experimental) in the DPDK the bess image uses, and is walking it while
-   workers forward safe without a pause? To be settled in the `dump` PR; if
-   either answer is no, `IPLookup` keeps its own copy (see "Alternatives
-   considered").
+3. **The BESS commands.** Is the `rte_rib` iteration API stable (not
+   marked experimental) in the DPDK the bess image uses, and is walking it
+   while workers forward safe without a pause? If either answer is no,
+   `IPLookup` keeps its own copy for `dump` (see "Alternatives
+   considered"). And can a module command use `WorkerPauser`, as the server's
+   own handlers do, or does `apply` need a small hook in the server's
+   command path instead? All settled in PR 1.
 4. **Reconcile pacing.** How long to wait after an event before reconciling
    (on the order of 100 ms is the starting point), how often the safety
    timer reconciles (30 s), and how recently a next hop may have been probed
@@ -540,9 +570,13 @@ IPv6 routes are out of scope, as they are today.
 
 ## Testing
 
-- **`dump`:** a BESS module test (`bess/bessctl/module_tests/iplookup.py`)
-  that adds, replaces, deletes and clears routes, including the default, and
-  checks that `dump` reports exactly the table.
+- **`dump` and `apply`:** BESS module tests
+  (`bess/bessctl/module_tests/iplookup.py`). For `dump`: add, replace,
+  delete and clear routes, including the default, and check that `dump`
+  reports exactly the table. For `apply`: a batch with a mix of adds,
+  deletes and invalid entries reports each result; running workers are
+  resumed when the call returns, including when an entry fails; and
+  workers paused before the call are still paused after it.
 - **Controller:** table-driven cases against a fake datapath: kernel tables
   and datapath contents in, datapath operations out. Because a reconcile
   keeps nothing between runs, each case is one reconcile, with no history
@@ -550,14 +584,15 @@ IPv6 routes are out of scope, as they are today.
   is a datapath holding routes the controller never set, or lacking ones it
   did.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
-  `dump`), `Update`, the module graph and pause state. Cases include
+  `dump` and `apply`), `Update` and the module graph. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
   behind it, a `DstMAC` module cut off from `<if>Merge` and reconnected, a
   `DstMAC` module connected to nothing and removed, a failed module
   creation leaving its routes on their old path, a module emptied by a
   batch surviving until the next read, a broken route's gate never being
-  given to another next hop, reconnect, and checking that nothing is
-  applied to `IPLookup` while unpaused.
+  given to another next hop, reconnect, and checking that the adapter
+  changes routes only through `apply` and never calls `PauseAll` or
+  `ResumeAll`.
 - **Kernel side:** a Linux-only test in a network namespace, with routes and
   neighbors added through netlink. Like `ci/veth-transport.sh` in
   `krsna1729/upf`, it checks what reaches a peer through a MAC change and a
@@ -575,10 +610,10 @@ IPv6 routes are out of scope, as they are today.
 
 1. **This plan.** Agree the design and settle the open questions that block
    the controller (1 and 2).
-2. **PR 1: `IPLookup` `dump`.** The command, its message in
-   `module_msg.proto`, regenerated Go and Python bindings, and its module
-   test. It is useful on its own: `bessctl` can show a route table for the
-   first time.
+2. **PR 1: `IPLookup` `dump` and `apply`.** The two commands, their
+   messages in `module_msg.proto`, regenerated Go and Python bindings, and
+   their module tests. `dump` is useful on its own: `bessctl` can show a
+   route table for the first time.
 3. **PR 2: the controller.** `pkg/routectl`: the kernel and datapath
    types, desired state from the kernel's tables, the diff, the probe rule,
    the `Datapath` interface and a fake. No netlink, no BESS.
@@ -599,7 +634,8 @@ IPv6 routes are out of scope, as they are today.
 
 ## Definition of done
 
-- [ ] `IPLookup` reports its routes with `dump`.
+- [ ] `IPLookup` reports its routes with `dump` and changes them in batches
+      with `apply`.
 - [ ] `routectl` programs the same BESS graph as `route_control.py` for every
       scenario in the parity traces, and the intended graph where the Python
       is known to be wrong.
