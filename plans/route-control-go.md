@@ -14,9 +14,13 @@ rewrite that uses the Python as a guide to *what* to program, not a port of
 
 The approach follows the review bgrewell posted on #1292
 ([comment](https://github.com/omec-project/upf/issues/1292#issuecomment-6774374545)).
-That comment is the source of the bug inventory and of the six design
-principles below. This plan turns those principles into decisions, records
-the questions still open, and sets out the delivery sequence.
+That comment is the source of the bug inventory and of the design
+principles that sections 1 to 6 below build on. This plan turns those
+principles into decisions, records the questions still open, and sets out
+the delivery sequence. It departs from the review in one place: the review
+has the controller keep a ledger of applied routes and check it against the
+BESS module graph, where this plan reads the routes back from BESS itself
+(section 2).
 
 ## Background and current state
 
@@ -58,8 +62,8 @@ single MAC.
 
 ### Why rewrite rather than port
 
-The review lists 13 bugs still open on main (at `5b6ab13`), most of
-them reproduced. Nearly all of them come from the controller's structure:
+The review on #1292 lists 13 bugs still open on main (at `5b6ab13`), most
+of them reproduced. Nearly all of them come from the controller's structure:
 state in five dictionaries behind one lock, fed by two threads; module names
 computed in two places; a BESS client that connects once; retry loops that
 sleep while the BESS workers are paused. A line-for-line port would carry
@@ -89,9 +93,8 @@ can be added here.
 #1292 covers route control in three places: item 8 of its "Current
 architectural issues", section 10 ("Move `route_control.py` into Go"), and
 phase 6 of its migration sequence, with route-control parity listed as a
-risk. This plan follows
-those sections where they agree with what has been learned since, and
-departs from them in four places, each on purpose.
+risk. This plan follows those sections where they agree with what has been
+learned since, and departs from them in four places, each on purpose.
 
 **Where it follows #1292:**
 
@@ -144,7 +147,7 @@ result depends on from one reconcile to the next:
 
 ```text
 netlink events --> "something changed" --> reconcile (after a short delay)
-timer          --> reconcile                  |
+safety timer   --> reconcile                  |
 reconnect      --> reconcile                  v
                                  1. dump kernel routes and neighbors
                                  2. read BESS (IPLookup dump, GetModuleInfo)
@@ -155,8 +158,8 @@ reconnect      --> reconcile                  v
 
 Netlink events carry no state: each only says that something may have
 changed, and schedules a reconcile after a short delay, so a burst of events
-leads to one reconcile. A slow timer schedules one as well, as a safety net,
-and so does a reconnect to `bessd`. One goroutine runs the reconciles, so
+leads to one reconcile. A slow safety timer schedules one as well, and so
+does a reconnect to `bessd`. One goroutine runs the reconciles, so
 there are no locks.
 
 Because both sides are read fresh every time, there is no copy of the
@@ -164,9 +167,8 @@ kernel's tables to keep in step with it, and no record of what was applied
 to drift from BESS. An event that arrives out of order or during a dump
 does not matter: the next reconcile reads the tables as they are. An event
 that is lost only delays the change until the next reconcile, at worst the
-safety timer's. Start-up is
-just "subscribe, then reconcile". The cost is a few cheap reads per
-reconcile (see "Performance").
+safety timer's. Start-up is just "subscribe, then reconcile". The cost is a
+few cheap reads per reconcile (see "Performance").
 
 ### 1. Desired state comes from the kernel
 
@@ -194,7 +196,9 @@ The rules, written down once:
   `ports.py` sets it up.
 - **Neighbors** are keyed by (interface, address), so the same gateway
   address on both interfaces is two neighbors. A neighbor's MAC is usable in
-  the kernel states REACHABLE, STALE, DELAY, PROBE and PERMANENT.
+  the kernel states REACHABLE, STALE, DELAY, PROBE and PERMANENT. A neighbor
+  that is FAILED or gone has no usable MAC; what then happens to its routes
+  is open question 2.
 - **Unresolved next hops:** a route whose next hop has no usable MAC is not
   programmed. It is reported as unresolved and its next hop is probed (see
   section 5).
@@ -206,8 +210,9 @@ prefix length and gate, with `0.0.0.0/0` reported from `default_gate_`. It
 reads them by walking the `rte_rib` behind the FIB, so it reports what
 DPDK holds, not a copy kept beside it. Workers never touch the RIB (they
 read the lookup table built from it), so `dump` can be marked thread-safe
-and needs no pause; PR 1 confirms this. The response is a new message in
-`module_msg.proto`, and the Go and Python bindings are regenerated with it.
+and needs no pause; PR 1 confirms this (open question 3). The response is a
+new message in `module_msg.proto`, and the Go and Python bindings are
+regenerated with it.
 
 Together with the module graph, this gives the controller the routes BESS
 actually forwards with: for each (interface, prefix), the next hop MAC (see
@@ -232,29 +237,38 @@ to drift.
 The controller knows interfaces, prefixes and MACs, never modules or gates:
 
 ```go
-// A Route sends a prefix out of an interface to a next hop's MAC.
-type Route struct {
+// A RouteKey names a route: an interface and a prefix.
+type RouteKey struct {
 	Iface  string
 	Prefix netip.Prefix
-	MAC    net.HardwareAddr
+}
+
+// A Route sends a prefix out of an interface to a next hop's MAC, or, with
+// a nil MAC, to the drop gate.
+type Route struct {
+	RouteKey
+	MAC net.HardwareAddr
 }
 
 type Datapath interface {
-	// Read returns the routes the datapath forwards with, for ifaces.
-	Read(ctx context.Context, ifaces []string) ([]Route, error)
-	// Apply programs a batch: routes to set (add or move) and prefixes to
-	// remove. It reports which operations took effect.
+	// Read returns the routes the datapath forwards with on ifaces, and the
+	// prefixes whose path through the module graph is broken.
+	Read(ctx context.Context, ifaces []string) (
+		routes []Route, broken []RouteKey, err error)
+	// Apply programs a batch: routes to set (add, move or repair) and
+	// prefixes to remove. Its result is for logs and metrics only; the
+	// next Read, not the result, is what the controller acts on.
 	Apply(ctx context.Context, set []Route, remove []RouteKey) (Result, error)
 }
 ```
 
 Next hops are identified by (interface, MAC), not by gateway address. Two
 gateways that share a MAC share an `Update` module, and a gateway whose MAC
-changes is just a set of routes that move to a new MAC. The adapter counts
-the routes using each next hop and destroys a next hop's module when the
-count reaches zero.
+changes is just a set of routes that move to a new MAC. A next hop's module
+is destroyed when, after a batch, no route points to its gate; the adapter
+works that out from the read and the batch, without keeping counts.
 
-The exact signatures are settled in the controller PR. The point of the
+The exact signatures are settled in PR 2. The point of the
 interface is that module naming and gate wiring stay in the adapter, so the
 module-per-next-hop scheme can change later without touching the
 controller, and the controller can be tested against a fake.
@@ -270,8 +284,8 @@ controller, and the controller can be tested against a fake.
   `<if>Merge`, whose input gate lists every module connected to it. A route
   maps to a next hop's MAC only if the whole path is right: its gate leads
   to a `DstMAC` module, and that module leads to `<if>Merge`. A route on the
-  drop gate is the default drop. Any other route is reported as broken, so
-  the controller replaces it.
+  drop gate maps to the drop gate. Any other route is reported as broken, so
+  the controller sets it again.
 - **Gate allocation with reuse.** The lowest free gate in `[0, 8190]`; 8191
   stays the drop gate. A gate is in use if anything refers to it: a route in
   the dump, or a connection from `<if>Routes`. So a gate a broken route
@@ -281,7 +295,8 @@ controller, and the controller can be tested against a fake.
   adopts the `DstMAC` modules a previous controller left behind.
 - **Order within a batch:**
   1. Graph additions: create each new `Update`, connect it to `<if>Merge`,
-     connect `<if>Routes:<gate>` to it. BESS pauses the workers itself for
+     connect `<if>Routes:<gate>` to it, and reconnect any `DstMAC` module the
+     read found cut off from `<if>Merge`. BESS pauses the workers itself for
      these where it needs to (`bessctl.cc`), and a new module has no worker.
   2. One `PauseAll`, all `IPLookup` adds and deletes, one `ResumeAll`.
      `IPLookup`'s `add`, `delete` and `clear` are thread-unsafe and BESS
@@ -293,9 +308,10 @@ controller, and the controller can be tested against a fake.
   so no route points at a gate with nothing behind it.
 - **Errors.** "Already exists" on create, and "already connected" on connect
   when `GetModuleInfo` shows the expected peer, are success (adoption). Any
-  other error leaves that operation out of the result, and the next
-  reconcile retries it. Retries and backoff happen outside the pause; the
-  adapter never sleeps with the workers paused.
+  other error ends that operation, and the batch carries on with the
+  others. A batch with errors schedules another reconcile, with backoff; the
+  difference that reconcile reads is the retry. Nothing waits or sleeps with
+  the workers paused.
 - **No full resync.** Recovery after a restart or reconnect is an ordinary
   reconcile: only the differences are applied, under one pause. The table
   is never cleared to be rebuilt.
@@ -312,8 +328,9 @@ controller, and the controller can be tested against a fake.
 
 To resolve a next hop, the controller sends one UDP datagram to it (to the
 discard port). The kernel has to resolve the address to send it, so it
-creates the neighbor entry and solicits; the controller learns the MAC from
-the neighbor event like any other. This works with af_packet and, over the
+creates the neighbor entry and solicits; the answer changes the neighbor
+table, whose event schedules a reconcile, and that reconcile finds the MAC
+in its dump. This works with af_packet and, over the
 slow path, with DPDK.
 
 - **Each probe names its interface.** A datagram sent to an address alone
@@ -389,8 +406,9 @@ route-control panic inside the agent would end every session, where a
 `routectl` crash today loses nothing.
 
 Code layout: `pkg/routectl` for the controller and the datapath interface,
-`pkg/routectl/bess` for the adapter, `pkg/routectl/kernel` for the netlink
-source, `cmd/routectl` for the binary. `pkg/fake_bess` gains the `IPLookup`
+`pkg/routectl/bess` for the adapter, `pkg/routectl/kernel` for the kernel
+side (dumps, the event subscription and probes), `cmd/routectl` for the
+binary. `pkg/fake_bess` gains the `IPLookup`
 (including `dump`), `Update`, graph and pause operations the adapter needs.
 
 ### Versions
@@ -411,13 +429,13 @@ this plan replaces alive as a second code path.
 | `Update` module destroyed under the wrong name, so it leaks | Naming in one function (4) |
 | A gateway's changed MAC is never applied; `RTM_DELNEIGH` not handled | MAC is an input to desired state (1, 5) |
 | The `scapy` probe doesn't create a kernel neighbor entry | Probe through the kernel (5) |
-| A `routectl` restart retries an "already connected" error with workers paused | Applied state read at start; adoption of the existing graph (2, 4) |
+| A `routectl` restart retries an "already connected" error with workers paused | BESS read on every reconcile, so the existing graph is adopted (2, 4) |
 | Every retry loop sleeps with the workers paused | Retries outside the pause (4) |
 | Output gates are never reused | Gate allocation with reuse (4) |
-| The same gateway on both interfaces lands on an empty gate | Neighbors keyed by (interface, address) (1) |
+| The same gateway on both interfaces lands on an empty gate | Neighbors keyed by (interface, address); each probe names its interface (1, 5) |
 | A default route in another table deletes the main default | Main table only (1) |
 | A refused `create_module` leaves routes on an empty gate | Graph before routes; a route on an empty gate is read as broken and replaced (2, 4) |
-| A refused route add is retried only on another route event | Every reconcile retries the diff (2) |
+| A refused route add is retried only on another route event | A batch with errors schedules another reconcile, which reads the difference afresh (2, 4) |
 | Withdrawing an attached network destroys modules by the wrong name, in a varying order | Naming in one function; batches in a fixed order (4) |
 | `errno` reaches the module only through a wildcard import | Python only |
 
@@ -462,7 +480,7 @@ this plan replaces alive as a second code path.
   dropping and counting traffic to an unresolved next hop (a data point for
   open question 2), and its network-namespace tests check a peer's packet
   capture through a MAC change and a removed gateway (a model for the
-  kernel-source and hardware tests).
+  kernel-side and hardware tests).
 
 ## Open questions
 
@@ -470,9 +488,12 @@ this plan replaces alive as a second code path.
    gateway. Program the first, skip the route, or report it as unsupported?
    The Python's behavior here is undefined.
 2. **A neighbor that fails.** When a programmed next hop's entry goes to
-   FAILED or is deleted, keep the last MAC until the route goes, or withdraw
-   the route so its traffic falls to the default? Today the Python keeps it;
-   the router in `krsna1729/upf` fails closed (see "Alternatives considered").
+   FAILED or is deleted, should its routes (a) keep the last MAC until the
+   kernel route goes, (b) be removed from BESS, so their traffic takes the
+   next less specific route, or (c) point to the drop gate, failing closed?
+   Today the Python does (a); the router in `krsna1729/upf` does (c) (see
+   "Alternatives considered"). Each is one rule in section 1, and the
+   reconciler needs no state for any of them.
 3. **The RIB walk.** Is the `rte_rib` iteration API stable (not marked
    experimental) in the DPDK the bess image uses, and is walking it while
    workers forward safe without a pause? To be settled in the `dump` PR; if
@@ -499,14 +520,15 @@ IPv6 routes are out of scope, as they are today.
   and datapath contents in, datapath operations out. Because a reconcile
   keeps nothing between runs, each case is one reconcile, with no history
   to set up. Each controller-side bug in the table above is a case, and so
-  is a datapath that differs from what the controller applied last time.
+  is a datapath holding routes the controller never set, or lacking ones it
+  did.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
   `dump`), `Update`, the module graph and pause state. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
-  behind it, a `DstMAC` module not connected to `<if>Merge`, a broken
-  route's gate never being given to another next hop, reconnect, and
+  behind it, a `DstMAC` module cut off from `<if>Merge` and reconnected, a
+  broken route's gate never being given to another next hop, reconnect, and
   checking that nothing is applied to `IPLookup` while unpaused.
-- **Kernel source:** a Linux-only test in a network namespace, with routes and
+- **Kernel side:** a Linux-only test in a network namespace, with routes and
   neighbors added through netlink. Like `ci/veth-transport.sh` in
   `krsna1729/upf`, it checks what reaches a peer through a MAC change and a
   removed gateway. It also checks that the same gateway address on both
@@ -532,7 +554,7 @@ IPv6 routes are out of scope, as they are today.
    the `Datapath` interface and a fake. No netlink, no BESS.
 4. **PR 3: the BESS adapter.** `pkg/routectl/bess` and the `pkg/fake_bess`
    extensions.
-5. **PR 4: the kernel source and the binary.** `pkg/routectl/kernel` (adds
+5. **PR 4: the kernel side and the binary.** `pkg/routectl/kernel` (adds
    `github.com/vishvananda/netlink`), `cmd/routectl`, status endpoint and
    metrics, and the Dockerfile change that adds the binary to the pfcp
    image.
