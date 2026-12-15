@@ -24,7 +24,7 @@ repos:
             bess/bin/dpdk-devbind\.py
           )
   - repo: https://github.com/pre-commit/mirrors-clang-format
-    rev: v20.1.8
+    rev: v23.1.5
     hooks:
       - id: clang-format
         types_or: [c, c++, proto]
@@ -77,7 +77,7 @@ repos:
         args:
           - --markdown-linebreak-ext=md
   - repo: https://github.com/hadolint/hadolint
-    rev: v2.15.1
+    rev: v2.16.1
     hooks:
       - id: hadolint
         args: [--ignore, DL3008, --ignore, DL3018]
