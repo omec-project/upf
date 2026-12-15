@@ -150,7 +150,7 @@ netlink events --> "something changed" --> reconcile (after a short delay)
 safety timer   --> reconcile                  |
 reconnect      --> reconcile                  v
                                  1. dump kernel routes and neighbors
-                                 2. read BESS (IPLookup dump, GetModuleInfo)
+                                 2. read BESS (dump, GetModuleInfo, ListModules)
                                  3. diff desired against applied
                                  4. apply: graph, one pause, graph
                                  + probe next hops that routes use
@@ -220,9 +220,9 @@ actually forwards with: for each (interface, prefix), the next hop MAC (see
 reconcile and keeps nothing between reconciles. So it adopts whatever a
 previous controller (Go or Python) left, routes included; it sees a `bessd`
 restart or a pipeline rebuild as the empty or partial table it is; and it
-finds any change made by another writer, or any operation whose outcome was
-uncertain. A refused or uncertain operation is simply still in the
-difference next time.
+finds any change another writer makes to the route tables or the module graph,
+and any operation whose outcome was uncertain. A refused or uncertain
+operation is simply still in the difference next time.
 
 This is why the dump is worth a change to BESS. A record kept by the
 controller drifts from BESS whenever a call's outcome is unknown (a timeout
@@ -265,8 +265,9 @@ type Datapath interface {
 Next hops are identified by (interface, MAC), not by gateway address. Two
 gateways that share a MAC share an `Update` module, and a gateway whose MAC
 changes is just a set of routes that move to a new MAC. A next hop's module
-is destroyed when, after a batch, no route points to its gate; the adapter
-works that out from the read and the batch, without keeping counts.
+is destroyed once a read finds that no route points to it and no desired
+route needs it (see "Order within a batch" in section 4), so the adapter
+keeps no counts.
 
 The exact signatures are settled in PR 2. The point of the
 interface is that module naming and gate wiring stay in the adapter, so the
@@ -281,11 +282,24 @@ controller, and the controller can be tested against a fake.
 - **Reading.** `Read` makes three calls per interface: `dump` on
   `<if>Routes`; `GetModuleInfo` on `<if>Routes`, whose output gates say
   which gate leads to which `DstMAC` module; and `GetModuleInfo` on
-  `<if>Merge`, whose input gate lists every module connected to it. A route
-  maps to a next hop's MAC only if the whole path is right: its gate leads
-  to a `DstMAC` module, and that module leads to `<if>Merge`. A route on the
-  drop gate maps to the drop gate. Any other route is reported as broken, so
-  the controller sets it again.
+  `<if>Merge`, whose input gate lists every module connected to it. One
+  `ListModules` call lists every `<if>DstMAC<MAC>` module, so a module
+  connected to nothing, such as one whose creation succeeded and whose
+  connections failed, is still found and can be removed. A route maps to a
+  next hop's MAC only if the whole path is right: its gate leads to a
+  `DstMAC` module, and that module leads to `<if>Merge`. A route on the drop
+  gate maps to the drop gate. Any other route is reported as broken, so the
+  controller sets it again.
+- **`DstMAC` modules are owned by the controller and never changed.** A
+  module's MAC is fixed when it is created and is part of its name; the
+  controller never runs `add` or `clear` on one, and a next hop with a new
+  MAC gets a new module. The read therefore takes the MAC from the name.
+  BESS offers no command that returns an `Update` module's current fields
+  (`get_initial_arg` returns only what it was created with), so a change
+  made to a `DstMAC` module by another writer would not be seen. That is
+  outside what this design covers; if it ever needs covering, a small
+  command on `Update` that returns its fields, like `dump` on `IPLookup`,
+  would let the read check it.
 - **Gate allocation with reuse.** The lowest free gate in `[0, 8190]`; 8191
   stays the drop gate. A gate is in use if anything refers to it: a route in
   the dump, or a connection from `<if>Routes`. So a gate a broken route
@@ -298,20 +312,26 @@ controller, and the controller can be tested against a fake.
      connect `<if>Routes:<gate>` to it, and reconnect any `DstMAC` module the
      read found cut off from `<if>Merge`. BESS pauses the workers itself for
      these where it needs to (`bessctl.cc`), and a new module has no worker.
-  2. One `PauseAll`, all `IPLookup` adds and deletes, one `ResumeAll`.
-     `IPLookup`'s `add`, `delete` and `clear` are thread-unsafe and BESS
-     refuses them while a worker can reach the module, so this pause is
-     required.
-  3. Graph removals: destroy each `Update` no route points to any more.
-
-  Routes always move to their new gate before the old module is destroyed,
-  so no route points at a gate with nothing behind it.
+  2. One `PauseAll`, the `IPLookup` adds and deletes, one `ResumeAll`. A
+     route is set only if its next hop's path is complete: every step 1
+     operation it depends on succeeded, or the read found the path already
+     in place. Otherwise the route is left as it is, still working on its
+     old path, and the next reconcile tries again. `IPLookup`'s `add`,
+     `delete` and `clear` are thread-unsafe and BESS refuses them while a
+     worker can reach the module, so this pause is required.
+  3. Graph removals: destroy each `DstMAC` module that the read at the start
+     of this reconcile found unused (no route in the dump points to it) and
+     that no desired route needs. A module this batch has only just emptied
+     is left for the next reconcile, which destroys it once its read
+     confirms nothing points to it. So a route change that failed, or whose
+     outcome is uncertain, never leads to a module still in use being
+     destroyed.
 - **Errors.** "Already exists" on create, and "already connected" on connect
   when `GetModuleInfo` shows the expected peer, are success (adoption). Any
-  other error ends that operation, and the batch carries on with the
-  others. A batch with errors schedules another reconcile, with backoff; the
-  difference that reconcile reads is the retry. Nothing waits or sleeps with
-  the workers paused.
+  other error ends that operation and anything in the batch that depends on
+  it; the rest of the batch carries on. A batch with errors schedules another
+  reconcile, with backoff; the difference that reconcile reads is the retry.
+  Nothing waits or sleeps with the workers paused.
 - **No full resync.** Recovery after a restart or reconnect is an ordinary
   reconcile: only the differences are applied, under one pause. The table
   is never cleared to be rebuilt.
@@ -375,10 +395,11 @@ state to keep correct. The design assumes what a UPF host has: a small main
 routing table on the watched interfaces, and neighbors bounded by the 512
 per attached network.
 
-- **Per reconcile:** a filtered kernel dump of a few thousand entries at
-  most, and three local gRPC reads per interface. Both are expected to take
-  milliseconds. Reads need no pause, so forwarding is not touched; only an
-  apply with a non-empty difference pauses the workers, as in any design.
+- **Per reconcile:** a filtered kernel dump of a few thousand entries at most,
+  three local gRPC reads per interface, and one `ListModules`. Both are
+  expected to take milliseconds. Reads need no pause, so forwarding is not
+  touched; only an apply with a non-empty difference pauses the workers, as in
+  any design.
 - **How often:** the short delay folds a burst of events into one
   reconcile, so there are at most about ten a second, and almost none on a
   quiet host. From a kernel change to BESS takes about the delay plus one
@@ -434,7 +455,7 @@ this plan replaces alive as a second code path.
 | Output gates are never reused | Gate allocation with reuse (4) |
 | The same gateway on both interfaces lands on an empty gate | Neighbors keyed by (interface, address); each probe names its interface (1, 5) |
 | A default route in another table deletes the main default | Main table only (1) |
-| A refused `create_module` leaves routes on an empty gate | Graph before routes; a route on an empty gate is read as broken and replaced (2, 4) |
+| A refused `create_module` leaves routes on an empty gate | A route moves only once its next hop's path is complete; a route on an empty gate is read as broken and replaced (2, 4) |
 | A refused route add is retried only on another route event | A batch with errors schedules another reconcile, which reads the difference afresh (2, 4) |
 | Withdrawing an attached network destroys modules by the wrong name, in a varying order | Naming in one function; batches in a fixed order (4) |
 | `errno` reaches the module only through a wildcard import | Python only |
@@ -492,8 +513,14 @@ this plan replaces alive as a second code path.
    kernel route goes, (b) be removed from BESS, so their traffic takes the
    next less specific route, or (c) point to the drop gate, failing closed?
    Today the Python does (a); the router in `krsna1729/upf` does (c) (see
-   "Alternatives considered"). Each is one rule in section 1, and the
-   reconciler needs no state for any of them.
+   "Alternatives considered"). Options (b) and (c) are each one rule in
+   section 1 and need no state. Option (a) does need state: BESS records
+   only a route's MAC, not its gateway, so a read cannot tell "this route's
+   gateway failed" from "this route moved to a different gateway that is
+   not resolved yet", and keeping the MAC in the second case would send the
+   route's traffic to the old gateway. Doing (a) correctly means
+   remembering each route's gateway between reconciles, which this design
+   otherwise avoids.
 3. **The RIB walk.** Is the `rte_rib` iteration API stable (not marked
    experimental) in the DPDK the bess image uses, and is walking it while
    workers forward safe without a pause? To be settled in the `dump` PR; if
@@ -526,8 +553,11 @@ IPv6 routes are out of scope, as they are today.
   `dump`), `Update`, the module graph and pause state. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
   behind it, a `DstMAC` module cut off from `<if>Merge` and reconnected, a
-  broken route's gate never being given to another next hop, reconnect, and
-  checking that nothing is applied to `IPLookup` while unpaused.
+  `DstMAC` module connected to nothing and removed, a failed module
+  creation leaving its routes on their old path, a module emptied by a
+  batch surviving until the next read, a broken route's gate never being
+  given to another next hop, reconnect, and checking that nothing is
+  applied to `IPLookup` while unpaused.
 - **Kernel side:** a Linux-only test in a network namespace, with routes and
   neighbors added through netlink. Like `ci/veth-transport.sh` in
   `krsna1729/upf`, it checks what reaches a peer through a MAC change and a
