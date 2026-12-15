@@ -67,6 +67,22 @@ that structure, and the bugs, across. `conf/test_route_control.py` mocks the
 naming function and tests Python mechanics, so it is not a usable spec
 either.
 
+### What BESS can and cannot report
+
+`IPLookup` accepts `add`, `delete` and `clear`, and has no command that lists
+its routes (`bess/core/modules/ip_lookup.cc`). A route controller therefore
+cannot read back what it programmed. The Python keeps its own record, in five
+dictionaries, and any difference between that record and BESS goes unseen.
+
+The routes are not lost inside BESS, though. The bess image builds against
+the distribution's DPDK (`libdpdk-dev`), and on DPDK 19.11 and later
+`IPLookup` stores its routes with DPDK's `rte_fib`, which keeps every route
+in an `rte_rib` and builds its fast lookup table from it. `rte_rib` can be
+walked (`rte_fib_get_rib`, `rte_rib_get_nxt`). The default route is the
+one exception: `IPLookup` keeps `0.0.0.0/0` outside the FIB, as
+`default_gate_`, and deleting it sets the default back to the drop gate. Since BESS is now part of this repository (#1224), the missing command
+can be added here.
+
 ## Design
 
 ### Overview
@@ -78,14 +94,14 @@ route/neigh dump   -->  kernel mirror                   module naming
 route/neigh events -->    |                             gate allocation
                           v                             PauseAll / batch / ResumeAll
                         desired state  --diff-->  ops --> gRPC to bessd
-                          ^                  ^
-                          |                  |
-                        unresolved      applied ledger <-- verify (ListModules,
-                        next hops -->   probe             GetModuleInfo)
+                          ^               ^
+                          |               |
+                        unresolved      applied state <-- IPLookup dump,
+                        next hops -->   probe             GetModuleInfo
 ```
 
-One goroutine owns all controller state. Netlink events, verification
-results and timers arrive on channels; the goroutine updates its kernel
+One goroutine owns all controller state. Netlink events, reads of the
+datapath and timers arrive on channels; the goroutine updates its kernel
 mirror and runs a reconcile. There are no locks around controller state.
 
 ### 1. Desired state comes from the kernel
@@ -109,8 +125,8 @@ The rules, written down once:
   inside the network, with a usable MAC, gets a `/32` route to itself, up to
   512 per network.
 - **The default route:** `0.0.0.0/0` via a gateway maps to that gateway. With
-  no kernel default route, `0.0.0.0/0` maps back to the drop gate (8191); the
-  controller never deletes it.
+  no kernel default route, `0.0.0.0/0` maps to the drop gate (8191), as
+  `ports.py` sets it up.
 - **Neighbors** are keyed by (interface, address), so the same gateway
   address on both interfaces is two neighbors. A neighbor's MAC is usable in
   the kernel states REACHABLE, STALE, DELAY, PROBE and PERMANENT.
@@ -118,22 +134,43 @@ The rules, written down once:
   programmed. It is reported as unresolved and its next hop is probed (see
   section 5).
 
-### 2. Applied state is a ledger, checked against BESS
+### 2. Applied state is read from BESS
 
-`IPLookup` has `add`, `delete` and `clear`, and no way to list its entries
-(`bess/core/modules/ip_lookup.cc`). So the controller keeps a ledger of what
-it applied: for each (interface, prefix), the next hop MAC it points to.
+A new `IPLookup` command, `dump`, returns the module's routes: each prefix,
+prefix length and gate, with `0.0.0.0/0` reported from `default_gate_`. It
+reads them by walking the `rte_rib` behind the FIB, so it reports what
+DPDK holds, not a copy kept beside it. Workers never touch the RIB (they
+read the lookup table built from it), so `dump` can be marked thread-safe
+and needs no pause; PR 1 confirms this. The response is a new message in
+`module_msg.proto`, and the Go and Python bindings are regenerated with it.
 
-A reconcile diffs desired state against the ledger and hands the datapath
-one batch. The ledger is updated only for operations the datapath confirms,
-so a refused operation stays in the diff and is retried by the next
-reconcile. Nothing is "in neither cache".
+Together with the module graph (`GetModuleInfo`'s output gates for
+`<if>Routes`, which say which gate leads to which `<if>DstMAC<MAC>`), this
+gives the controller the routes BESS actually forwards with: for each
+(interface, prefix), the next hop MAC.
 
-What BESS *can* report is its module graph: `ListModules`, and
-`GetModuleInfo`'s output gates for `<if>Routes`, which say which gate leads
-to which `<if>DstMAC<MAC>`. The adapter checks the graph against the ledger
-on a timer and after every reconnect. On a mismatch, it resyncs in full (see
-section 4).
+The controller reads the applied state:
+
+- **at start,** so it adopts whatever a previous controller (Go or Python)
+  left, routes included;
+- **after every reconnect,** so a `bessd` restart or a pipeline rebuild is
+  seen as the empty or partial table it is;
+- **on a timer,** so any change made by another writer, or any operation
+  whose outcome was uncertain, is found and corrected.
+
+Between reads, the controller keeps the applied state it last read, updated
+with the operations the adapter confirms, so an ordinary reconcile does not
+need a read. Its correctness never depends on that record, because the next
+read replaces it. A refused or uncertain operation stays in the diff and is
+retried by the next reconcile.
+
+This is why the dump is worth a change to BESS. A record kept by the
+controller drifts from BESS whenever a call's outcome is unknown (a timeout
+or a dropped connection after `bessd` applied it), whenever `bessd` or the
+controller restarts without the other, and whenever something else writes
+the table. The RIB is changed in the same call that changes the lookup
+table, sees every writer, and is lost together with it, so there is nothing
+to drift.
 
 ### 3. A narrow datapath interface
 
@@ -148,13 +185,11 @@ type Route struct {
 }
 
 type Datapath interface {
+	// Read returns the routes the datapath forwards with, for ifaces.
+	Read(ctx context.Context, ifaces []string) ([]Route, error)
 	// Apply programs a batch: routes to set (add or move) and prefixes to
 	// remove. It reports which operations took effect.
 	Apply(ctx context.Context, set []Route, remove []RouteKey) (Result, error)
-	// Resync replaces everything the datapath holds for ifaces with routes.
-	Resync(ctx context.Context, routes []Route) error
-	// Verify reports whether the datapath still matches what was applied.
-	Verify(ctx context.Context) (bool, error)
 }
 ```
 
@@ -164,28 +199,32 @@ changes is just a set of routes that move to a new MAC. The adapter counts
 the routes using each next hop and destroys a next hop's module when the
 count reaches zero.
 
-The exact signatures are settled in PR 1. The point of the interface is that
-module naming and gate wiring stay in the adapter, so the module-per-next-hop
-scheme can change later without touching the controller, and the controller
-can be tested against a fake.
+The exact signatures are settled in the controller PR. The point of the
+interface is that module naming and gate wiring stay in the adapter, so the
+module-per-next-hop scheme can change later without touching the
+controller, and the controller can be tested against a fake.
 
 ### 4. The BESS adapter
 
 - **Naming in one place.** `<if>Routes`, `<if>DstMAC<12 hex digits>` and
   `<if>Merge`, unchanged from today, built by one function each. A module is
   destroyed under the name it was created with.
+- **Reading.** `Read` combines `dump` on `<if>Routes` with `GetModuleInfo`:
+  a route whose gate leads to a `DstMAC` module maps to that module's MAC; a
+  route on the drop gate is the default drop; a route on a gate with nothing
+  behind it is reported as broken, so the controller replaces it.
 - **Gate allocation with reuse.** The lowest free gate in `[0, 8190]`; 8191
   stays the drop gate. A gate is freed when its `Update` module is destroyed.
-  At start, the allocator is rebuilt from `<if>Routes`' output gates, so the
-  controller adopts the `DstMAC` modules a previous controller (Go or Python)
-  left behind.
+  The allocator is rebuilt from `<if>Routes`' output gates on every read, so
+  it adopts the `DstMAC` modules a previous controller left behind.
 - **Order within a batch:**
   1. Graph additions: create each new `Update`, connect it to `<if>Merge`,
      connect `<if>Routes:<gate>` to it. BESS pauses the workers itself for
      these where it needs to (`bessctl.cc`), and a new module has no worker.
   2. One `PauseAll`, all `IPLookup` adds and deletes, one `ResumeAll`.
-     `IPLookup`'s commands are thread-unsafe and BESS refuses them while a
-     worker can reach the module, so this pause is required.
+     `IPLookup`'s `add`, `delete` and `clear` are thread-unsafe and BESS
+     refuses them while a worker can reach the module, so this pause is
+     required.
   3. Graph removals: destroy each `Update` no route points to any more.
 
   Routes always move to their new gate before the old module is destroyed,
@@ -195,15 +234,17 @@ can be tested against a fake.
   other error leaves that operation out of the result, and the next
   reconcile retries it. Retries and backoff happen outside the pause; the
   adapter never sleeps with the workers paused.
-- **Resync.** One `PauseAll`; `clear` each `<if>Routes`; re-add the drop
-  default and every route; one `ResumeAll`. Packets are not processed while
-  paused, so traffic never sees the cleared table. Then destroy any
-  `DstMAC` module no route uses.
+- **No full resync.** Recovery after a restart or reconnect is an ordinary
+  reconcile against what `Read` returns: only the differences are applied,
+  under one pause. The table is never cleared to be rebuilt.
 - **Connection.** One gRPC client. A move of the channel out of READY and
   back is treated as a possible `bessd` restart: wait until `<if>Routes`
   exists again ("module not found" is normal while the pod's `postStart`
-  script rebuilds the pipeline), then resync. The `SIGHUP` from `up4.bess`
-  is not needed; the Go controller logs it and ignores it.
+  script rebuilds the pipeline), then read and reconcile. The `SIGHUP` from
+  `up4.bess` is not needed; the Go controller logs it and ignores it.
+- **Version check.** At start, the adapter calls `dump` once. If `bessd`
+  doesn't know the command, the controller exits with an error that says
+  the bess image is older than the pfcp image (see "Versions" below).
 
 ### 5. Neighbors through the kernel
 
@@ -224,8 +265,9 @@ do; it leaves the chart only after an image with the probe is pinned.
   `upf.jsonc`, from which it reads the interface names, and `-bess` for the
   `bessd` address (default `localhost:10514`).
 - It serves its state over HTTP: desired, applied and unresolved routes, the
-  last verification and its result, and recent errors. It exports
-  Prometheus counters for reconciles, resyncs, and refused operations.
+  last read of the datapath and what it found, and recent errors. It exports
+  Prometheus counters for reconciles, reads that found a difference, and
+  refused operations.
 
 ### Placement
 
@@ -237,26 +279,50 @@ route-control panic inside the agent would end every session, where a
 
 Code layout: `pkg/routectl` for the controller and the datapath interface,
 `pkg/routectl/bess` for the adapter, `pkg/routectl/kernel` for the netlink
-source, `cmd/routectl` for the binary. `pkg/fake_bess` gains the `IPLookup`,
-`Update`, graph and pause operations the adapter needs.
+source, `cmd/routectl` for the binary. `pkg/fake_bess` gains the `IPLookup`
+(including `dump`), `Update`, graph and pause operations the adapter needs.
+
+### Versions
+
+The Go controller needs a `bessd` with `dump`. The chart sets the bess and
+pfcp image tags separately, so a newer pfcp image could meet an older bess
+image. Both images are built and released together from this repository, so
+the plan requires matching versions rather than carrying a fallback: the
+adapter checks for `dump` at start and fails with a clear error. The
+alternative, a fallback to a controller-kept record, would keep the design
+this plan replaces alive as a second code path.
 
 ### How the design answers the known bugs
 
 | Bug on main (from the #1292 review) | Answered by |
 |---|---|
-| After a `bessd` restart, every BESS call fails until `routectl` restarts | Reconnect on channel state, then resync (4) |
+| After a `bessd` restart, every BESS call fails until `routectl` restarts | Reconnect on channel state, then read and reconcile (2, 4) |
 | `Update` module destroyed under the wrong name, so it leaks | Naming in one function (4) |
 | A gateway's changed MAC is never applied; `RTM_DELNEIGH` not handled | MAC is an input to desired state (1, 5) |
 | The `scapy` probe doesn't create a kernel neighbor entry | Probe through the kernel (5) |
-| A `routectl` restart retries an "already connected" error with workers paused | Adoption of the existing graph (4) |
+| A `routectl` restart retries an "already connected" error with workers paused | Applied state read at start; adoption of the existing graph (2, 4) |
 | Every retry loop sleeps with the workers paused | Retries outside the pause (4) |
 | Output gates are never reused | Gate allocation with reuse (4) |
 | The same gateway on both interfaces lands on an empty gate | Neighbors keyed by (interface, address) (1) |
 | A default route in another table deletes the main default | Main table only (1) |
-| A refused `create_module` leaves routes on an empty gate | Graph before routes; ledger updated only on success (2, 4) |
+| A refused `create_module` leaves routes on an empty gate | Graph before routes; a route on an empty gate is read as broken and replaced (2, 4) |
 | A refused route add is retried only on another route event | Every reconcile retries the diff (2) |
 | Withdrawing an attached network destroys modules by the wrong name, in a varying order | Naming in one function; batches in a fixed order (4) |
 | `errno` reaches the module only through a wildcard import | Python only |
+
+## Alternatives considered
+
+- **A record kept only by the controller** (the first draft of this plan).
+  The controller would keep a ledger of what it applied and could check only
+  the module graph against BESS, not the routes. A missing, stale or
+  misdirected route would go unseen, so recovery had to be a full clear and
+  re-add under one pause, whose length grows with the number of routes.
+  Rejected because of the drift described in section 2.
+- **A copy of the routes kept inside `IPLookup`**, updated by `add`,
+  `delete` and `clear`. It has the same advantages as the RIB, since it
+  changes in the same call and sees every writer, but it is still a copy.
+  Walking the RIB reads DPDK's own record. The copy is the fallback if the
+  RIB walk turns out not to be usable (open question 3).
 
 ## Open questions
 
@@ -266,15 +332,16 @@ source, `cmd/routectl` for the binary. `pkg/fake_bess` gains the `IPLookup`,
 2. **A neighbor that fails.** When a programmed next hop's entry goes to
    FAILED or is deleted, keep the last MAC until the route goes, or withdraw
    the route so its traffic falls to the default? Today the Python keeps it.
-3. **Resync pause length.** A full resync re-adds every route under one
-   pause. With a few thousand host routes on attached networks, is that pause
-   short enough? To be measured in PR 2; if not, resync can re-add without
-   `clear` and remove only what the graph check shows is stale.
+3. **The RIB walk.** Is the `rte_rib` iteration API stable (not marked
+   experimental) in the DPDK the bess image uses, and is walking it while
+   workers forward safe without a pause? To be settled in the `dump` PR; if
+   either answer is no, `IPLookup` keeps its own copy (see "Alternatives
+   considered").
 4. **Reconcile pacing.** How long to collect netlink events before
    reconciling (a short debounce, on the order of 100 ms, is the starting
-   point), and how often to verify (30 s is the starting point).
+   point), and how often to read the datapath (30 s is the starting point).
 5. **The status port** for the HTTP state, and whether metrics share it.
-6. **Rollback.** The Go controller adopts the Python's graph, but the Python
+6. **Rollback.** The Go controller adopts the Python's state, but the Python
    does not adopt the Go controller's (that is one of its bugs). Rolling back
    from Go to Python therefore needs a `bessd` restart. Is that acceptable, or
    should the chart switch make it automatic?
@@ -283,13 +350,18 @@ IPv6 routes are out of scope, as they are today.
 
 ## Testing
 
+- **`dump`:** a BESS module test (`bess/bessctl/module_tests/iplookup.py`)
+  that adds, replaces, deletes and clears routes, including the default, and
+  checks that `dump` reports exactly the table.
 - **Controller:** table-driven traces against a fake datapath: kernel state
   and events in, datapath operations out. Each controller-side bug in the
-  table above is a case.
-- **Adapter:** against `pkg/fake_bess`, extended with `IPLookup`, `Update`,
-  the module graph and pause state. Cases include adoption, refused
-  operations, reconnect and resync, and checking that nothing is applied to
-  `IPLookup` while unpaused.
+  table above is a case, and so is a datapath read that differs from what
+  the controller last applied.
+- **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
+  `dump`), `Update`, the module graph and pause state. Cases include
+  adoption, refused and uncertain operations, a route on a gate with nothing
+  behind it, reconnect, and checking that nothing is applied to `IPLookup`
+  while unpaused.
 - **Kernel source:** a Linux-only test in a network namespace, with routes and
   neighbors added through netlink.
 - **Parity:** the trace harness bgrewell offered (27 scenarios on a UPF
@@ -301,34 +373,40 @@ IPv6 routes are out of scope, as they are today.
 ## Delivery sequence
 
 1. **This plan.** Agree the design and settle the open questions that block
-   PR 1 (1 and 2).
-2. **PR 1: the controller.** `pkg/routectl`: kernel mirror types, desired
-   state, ledger, diff, the `Datapath` interface and a fake. No netlink, no
-   BESS.
-3. **PR 2: the BESS adapter.** `pkg/routectl/bess` and the `pkg/fake_bess`
+   the controller (1 and 2).
+2. **PR 1: `IPLookup` `dump`.** The command, its message in
+   `module_msg.proto`, regenerated Go and Python bindings, and its module
+   test. It is useful on its own: `bessctl` can show a route table for the
+   first time.
+3. **PR 2: the controller.** `pkg/routectl`: kernel mirror types, desired
+   state, applied state, diff, the `Datapath` interface and a fake. No
+   netlink, no BESS.
+4. **PR 3: the BESS adapter.** `pkg/routectl/bess` and the `pkg/fake_bess`
    extensions.
-4. **PR 3: the kernel source and the binary.** `pkg/routectl/kernel` (adds
+5. **PR 4: the kernel source and the binary.** `pkg/routectl/kernel` (adds
    `github.com/vishvananda/netlink`), `cmd/routectl`, status endpoint and
    metrics, and the Dockerfile change that adds the binary to the pfcp
    image.
-5. **Chart change** in `sdcore-helm-charts`: a value that runs the
+6. **Chart change** in `sdcore-helm-charts`: a value that runs the
    `routectl` container from the pfcp image with `/bin/routectl`, Python by
    default.
-6. **Validation:** parity traces, then the OnRamp and testbed runs. Then make
+7. **Validation:** parity traces, then the OnRamp and testbed runs. Then make
    Go the chart default.
-7. **Clean-up:** remove the `arping` sidecar once an image with the probe is
+8. **Clean-up:** remove the `arping` sidecar once an image with the probe is
    pinned; then remove `route_control.py`, its tests, its Python
    dependencies, and the `SIGHUP` in `up4.bess`.
 
 ## Definition of done
 
+- [ ] `IPLookup` reports its routes with `dump`.
 - [ ] `routectl` programs the same BESS graph as `route_control.py` for every
       scenario in the parity traces, and the intended graph where the Python
       is known to be wrong.
 - [ ] Each controller-side bug in the table above has a test that fails on
       the Python's behavior and passes on the Go controller's.
-- [ ] A `bessd` restart, a `routectl` restart and a gateway MAC change each
-      recover without manual action, on hardware.
+- [ ] A `bessd` restart, a `routectl` restart, a gateway MAC change and a
+      route removed from BESS by hand each recover without manual action, on
+      hardware.
 - [ ] The chart runs the Go controller by default, and the `arping` sidecar
       is gone.
 - [ ] `route_control.py` and its dependencies are removed.
