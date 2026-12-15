@@ -190,6 +190,10 @@ The rules, written down once:
   fixes "a default route in another table deletes the main default".
 - **Routes with a gateway:** the prefix maps to the gateway on that
   interface.
+- **Several routes for the same prefix on one interface,** with different
+  metrics (a backup route, for example): the one with the lowest metric
+  wins, as it does in the kernel. Routes with equal metrics are treated as
+  a multipath route (open question 1).
 - **Routes without a gateway** are attached networks if their prefix length
   is non-zero and their scope is not host. Each neighbor on that interface
   inside the network, with a usable MAC, gets a `/32` route to itself, up to
@@ -313,8 +317,11 @@ controller, and the controller can be tested against a fake.
 - **Order within a batch:**
   1. Graph additions: create each new `Update`, connect it to `<if>Merge`,
      connect `<if>Routes:<gate>` to it, and reconnect any `DstMAC` module the
-     read found cut off from `<if>Merge`. BESS pauses the workers itself for
-     these where it needs to (`bessctl.cc`), and a new module has no worker.
+     read found cut off from `<if>Merge` or connected to something else. A
+     connection to the wrong module is disconnected first, since BESS
+     refuses to connect an output gate that is already connected. BESS
+     pauses the workers itself for these where it needs to (`bessctl.cc`),
+     and a new module has no worker.
   2. One `IPLookup` `apply` call per interface, carrying the batch's route
      adds and deletes. A route is set only if its next hop's path is
      complete: every step 1 operation it depends on succeeded, or the read
@@ -346,7 +353,10 @@ controller, and the controller can be tested against a fake.
   as the route changes themselves. Because it pauses the workers itself,
   `apply` is registered as safe to run while they run.
 - **Errors.** "Already exists" on create, and "already connected" on connect
-  when `GetModuleInfo` shows the expected peer, are success (adoption). Any
+  when `GetModuleInfo` shows the expected peer, are success (adoption).
+  "Already connected" to any other peer is not: the connection is wrong, and
+  the next read reports the route as broken, so the next reconcile
+  disconnects it and connects the right one. Any
   other error ends that operation and anything in the batch that depends on
   it; the rest of the batch carries on. A batch with errors schedules another
   reconcile, with backoff; the difference that reconcile reads is the retry.
@@ -533,9 +543,10 @@ this plan replaces alive as a second code path.
 
 ## Open questions
 
-1. **Multipath routes.** A route with several next hops has no single
-   gateway. Program the first, skip the route, or report it as unsupported?
-   The Python's behavior here is undefined.
+1. **Multipath routes.** A route with several next hops, or several routes
+   for one prefix with equal metrics, has no single gateway. Program the
+   first, skip the route, or report it as unsupported? The Python's
+   behavior here is undefined.
 2. **A neighbor that fails.** When a programmed next hop's entry goes to
    FAILED or is deleted, should its routes (a) keep the last MAC until the
    kernel route goes, (b) be removed from BESS, so their traffic takes the
