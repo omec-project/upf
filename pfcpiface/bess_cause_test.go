@@ -5,6 +5,7 @@ package pfcpiface
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -279,19 +280,37 @@ func TestSendMsgToUPFRejectsADeleteTheModuleRefused(t *testing.T) {
 // AddSliceInfo is the only caller of a datapath worker that is not SendMsgToUPF, and it
 // returned nil whatever the join said -- so the slice-meter reporting this change adds
 // would have been discarded one layer up, which is the shape that made the first attempt
-// at this chain ineffective. It reports on the same condition SendMsgToUPF uses, and for
-// the same reason it must not report an incomplete batch.
+// at this chain ineffective. It reports a refusal on the same condition SendMsgToUPF uses,
+// and an unanswered meter as errUnconfirmed, never as a refusal.
 func TestAddSliceInfoReportsAMeterTheDatapathRefused(t *testing.T) {
 	b := answeringBess(&pb.CommandResponse{
 		Error: &pb.Error{Code: errnoNoSpace, Errmsg: msgTableFull},
 	}, nil)
 
-	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); err == nil {
-		t.Error("AddSliceInfo() = nil for a meter the datapath refused, want an error")
+	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); err == nil || errors.Is(err, errUnconfirmed) {
+		t.Errorf("AddSliceInfo() = %v for a meter the datapath refused, want a refusal", err)
 	}
 }
 
-func TestAddSliceInfoDoesNotReportABatchThatDidNotComplete(t *testing.T) {
+func TestAddSliceInfoConfirmsAMeterTheDatapathTook(t *testing.T) {
+	b := answeringBess(&pb.CommandResponse{}, nil)
+
+	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); err != nil {
+		t.Errorf("AddSliceInfo() = %v for a meter the datapath took, want nil", err)
+	}
+}
+
+// A failed RPC completes the batch, and GRPCJoin counts it as succeeded, but the datapath
+// never answered it.
+func TestAddSliceInfoReportsAFailedRPCAsUnconfirmed(t *testing.T) {
+	b := answeringBess(nil, context.DeadlineExceeded)
+
+	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); !errors.Is(err, errUnconfirmed) {
+		t.Errorf("AddSliceInfo() = %v for a meter whose RPC failed, want errUnconfirmed", err)
+	}
+}
+
+func TestAddSliceInfoReportsABatchThatTimedOutAsUnconfirmed(t *testing.T) {
 	shortTimeout(t)
 
 	release := make(chan struct{})
@@ -300,8 +319,8 @@ func TestAddSliceInfoDoesNotReportABatchThatDidNotComplete(t *testing.T) {
 	b := &bess{client: blockingModuleStub{release: release}}
 	b.readQciQosMap(&Conf{})
 
-	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); err != nil {
-		t.Errorf("AddSliceInfo() = %v for a batch that timed out, want nil; "+
+	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); !errors.Is(err, errUnconfirmed) {
+		t.Errorf("AddSliceInfo() = %v for a batch that timed out, want errUnconfirmed; "+
 			"an incomplete batch says nothing about what the datapath did", err)
 	}
 }

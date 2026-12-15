@@ -98,6 +98,9 @@ type CPIfaceInfo struct {
 	HTTPPort        string   `json:"http_port"`
 	Dnn             string   `json:"dnn"`
 	EnableUeIPAlloc bool     `json:"enable_ue_ip_alloc"`
+	// EnableSliceConfigAPI serves the HTTP API that changes the slice meter at runtime. It
+	// is off by default: the API has no authentication and shares its port with /metrics.
+	EnableSliceConfigAPI bool `json:"enable_slice_config_api"`
 	// UEIPPools holds the pools UE addresses are allocated from, one per DNN, selected
 	// by the Network Instance of the PDI.
 	UEIPPools []UEIPPoolInfo `json:"ue_ip_pools"`

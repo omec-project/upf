@@ -5,9 +5,11 @@ package pfcpiface
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -16,11 +18,12 @@ import (
 type sliceRecordingDP struct {
 	fakeDP
 	slices []*SliceInfo
+	err    error // returned by AddSliceInfo
 }
 
 func (d *sliceRecordingDP) AddSliceInfo(sliceInfo *SliceInfo) error {
 	d.slices = append(d.slices, sliceInfo)
-	return nil
+	return d.err
 }
 
 func serveSliceConfig(t *testing.T, method, body string) (*httptest.ResponseRecorder, *sliceRecordingDP) {
@@ -88,6 +91,64 @@ func TestConfigHandlerAppliesValidSlice(t *testing.T) {
 
 	if got := dp.slices[0]; got.name != "slice1" || got.uplinkMbr != 10*MB || got.downlinkMbr != 20*MB {
 		t.Errorf("installed slice %+v, want slice1 with 10 Mbps uplink and 20 Mbps downlink", *got)
+	}
+}
+
+// The client must not be told a meter was created when the datapath refused it or never
+// answered, and the UPF must keep its record of the last slice that was confirmed.
+func TestConfigHandlerReportsSliceTheDatapathDidNotConfirm(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err         error
+		wantStatus  int
+		wantMessage string
+	}{
+		"meter refused": {
+			ErrOperationFailedWithReason("slice meter", "the datapath refused the meter"),
+			http.StatusInternalServerError,
+			"Failed to add slice: the datapath refused the slice meter",
+		},
+		"meter unconfirmed": {
+			fmt.Errorf("slice meter: %w", errUnconfirmed),
+			http.StatusGatewayTimeout,
+			"Slice not confirmed: the datapath did not answer, so the slice meter may or may not be installed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dp := &sliceRecordingDP{}
+			u := &upf{Datapath: dp}
+			handler := &ConfigHandler{upf: u}
+
+			put := func(body string) *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPut,
+					"/v1/config/network-slices", strings.NewReader(body)))
+
+				return rec
+			}
+
+			if rec := put(`{"sliceName": "old", "sliceQos": {"uplinkMbr": 10, "downlinkMbr": 20}}`); rec.Code != http.StatusCreated {
+				t.Fatalf("status of the first slice = %d, want %d", rec.Code, http.StatusCreated)
+			}
+
+			dp.err = tc.err
+			rec := put(`{"sliceName": "new", "sliceQos": {"uplinkMbr": 30, "downlinkMbr": 40}}`)
+
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+
+			if got := responseMessage(t, rec); got != tc.wantMessage {
+				t.Errorf("message = %q, want %q", got, tc.wantMessage)
+			}
+
+			if len(dp.slices) != 2 {
+				t.Errorf("sent %d slice meter(s) to the datapath, want 2", len(dp.slices))
+			}
+
+			if u.sliceInfo == nil || u.sliceInfo.name != "old" {
+				t.Errorf("recorded slice = %+v, want the confirmed slice \"old\"", u.sliceInfo)
+			}
+		})
 	}
 }
 
@@ -187,6 +248,75 @@ func TestCalculateBitRates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := calculateBitRates(tc.mbr, tc.unit); got != tc.want {
 				t.Errorf("calculateBitRates(%d, %q) = %d, want %d", tc.mbr, tc.unit, got, tc.want)
+			}
+		})
+	}
+}
+
+// The API has no authentication and shares its port with /metrics, so the agent serves it only
+// when the configuration asks for it.
+func TestSliceConfigAPIIsServedOnlyWhenEnabled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cpiface    string
+		wantStatus int
+		wantSlices int
+	}{
+		"default":  {`{}`, http.StatusNotFound, 0},
+		"disabled": {`{"enable_slice_config_api": false}`, http.StatusNotFound, 0},
+		"enabled":  {`{"enable_slice_config_api": true}`, http.StatusCreated, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useTestRegistry(t)
+
+			confPath := filepath.Join(t.TempDir(), "upf.jsonc")
+			mustWriteStringToDisk(`{"mode": "dpdk", "cpiface": `+tc.cpiface+`}`, confPath)
+
+			conf, err := LoadConfigFile(confPath)
+			if err != nil {
+				t.Fatalf("LoadConfigFile: %v", err)
+			}
+
+			port := freePort(t)
+			dp := &sliceRecordingDP{}
+			p := runnableAgent(t, port, dp)
+			p.conf.CPIface.EnableSliceConfigAPI = conf.CPIface.EnableSliceConfigAPI
+
+			done := runAgent(p)
+			waitForHTTP(t, port)
+
+			request := func(method, path, body string) int {
+				req, err := http.NewRequestWithContext(t.Context(), method,
+					"http://127.0.0.1:"+port+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatalf("building the request: %v", err)
+				}
+
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("%s %s: %v", method, path, err)
+				}
+				defer resp.Body.Close()
+
+				return resp.StatusCode
+			}
+
+			if got := request(http.MethodPost, "/v1/config/network-slices",
+				`{"sliceName": "slice1", "sliceQos": {"uplinkMbr": 10, "downlinkMbr": 20}}`); got != tc.wantStatus {
+				t.Errorf("slice config status = %d, want %d", got, tc.wantStatus)
+			}
+
+			if got := request(http.MethodGet, "/metrics", ""); got != http.StatusOK {
+				t.Errorf("metrics status = %d, want %d", got, http.StatusOK)
+			}
+
+			p.Stop()
+
+			if err := waitForRun(t, done); err != nil {
+				t.Fatalf("Run returned %v, want nil", err)
+			}
+
+			if len(dp.slices) != tc.wantSlices {
+				t.Errorf("installed %d slice meter(s), want %d", len(dp.slices), tc.wantSlices)
 			}
 		})
 	}

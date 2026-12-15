@@ -92,14 +92,20 @@ func (u *upf) isConnected() bool {
 	return u.IsConnected(&u.accessIP)
 }
 
+// addSliceInfo installs the slice meter and records the slice once the datapath has confirmed
+// the meter. On an error the record keeps the last slice that was confirmed.
 func (u *upf) addSliceInfo(sliceInfo *SliceInfo) error {
 	if sliceInfo == nil {
 		return ErrInvalidArgument("sliceInfo", sliceInfo)
 	}
 
+	if err := u.AddSliceInfo(sliceInfo); err != nil {
+		return err
+	}
+
 	u.sliceInfo = sliceInfo
 
-	return u.AddSliceInfo(sliceInfo)
+	return nil
 }
 
 // The hostname and the resolver fqdnHostname uses. Variables so tests can

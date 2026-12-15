@@ -91,8 +91,18 @@ func (c *ConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		handleSliceConfig(&nwSlice, c.upf)
-		sendHTTPResp(http.StatusCreated, w)
+		err = handleSliceConfig(&nwSlice, c.upf)
+
+		switch {
+		case err == nil:
+			sendHTTPResp(http.StatusCreated, w)
+		case errors.Is(err, errUnconfirmed):
+			logger.PfcpLog.Errorln("adding slice info to datapath not confirmed:", err)
+			sendHTTPResp(http.StatusGatewayTimeout, w)
+		default:
+			logger.PfcpLog.Errorln("adding slice info to datapath failed:", err)
+			sendHTTPResp(http.StatusInternalServerError, w)
+		}
 	default:
 		logger.PfcpLog.Infoln("refused", r.Method, "request: only PUT and POST are supported")
 		w.Header().Set("Allow", "PUT, POST")
@@ -110,6 +120,10 @@ func sendHTTPResp(status int, w http.ResponseWriter) {
 	switch status {
 	case http.StatusCreated:
 		resp["message"] = "Status Created"
+	case http.StatusInternalServerError:
+		resp["message"] = "Failed to add slice: the datapath refused the slice meter"
+	case http.StatusGatewayTimeout:
+		resp["message"] = "Slice not confirmed: the datapath did not answer, so the slice meter may or may not be installed"
 	default:
 		resp["message"] = "Failed to add slice"
 	}
@@ -160,7 +174,9 @@ func calculateBitRates(mbr uint64, rate string) uint64 {
 	return mbr * unit
 }
 
-func handleSliceConfig(nwSlice *NetworkSlice, upf *upf) {
+// handleSliceConfig installs the meter of nwSlice, and returns addSliceInfo's error if the
+// datapath did not confirm it.
+func handleSliceConfig(nwSlice *NetworkSlice, upf *upf) error {
 	logger.PfcpLog.Infoln("handle slice config:", nwSlice.SliceName)
 
 	ulMbr := calculateBitRates(*nwSlice.SliceQos.UplinkMbr,
@@ -189,8 +205,5 @@ func handleSliceConfig(nwSlice *NetworkSlice, upf *upf) {
 		}
 	}
 
-	err := upf.addSliceInfo(&sliceInfo)
-	if err != nil {
-		logger.PfcpLog.Errorln("adding slice info to datapath failed:", err)
-	}
+	return upf.addSliceInfo(&sliceInfo)
 }
