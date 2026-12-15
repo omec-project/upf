@@ -11,7 +11,10 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // sliceRecordingDP records the slice meters the config handler installs.
@@ -110,7 +113,7 @@ func TestConfigHandlerReportsSliceTheDatapathDidNotConfirm(t *testing.T) {
 		"meter unconfirmed": {
 			fmt.Errorf("slice meter: %w", errUnconfirmed),
 			http.StatusGatewayTimeout,
-			"Slice not confirmed: the datapath did not answer, so the slice meter may or may not be installed",
+			"Slice not confirmed: the datapath did not answer every command, so the slice meter may be installed, partly or not at all",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -149,6 +152,47 @@ func TestConfigHandlerReportsSliceTheDatapathDidNotConfirm(t *testing.T) {
 				t.Errorf("recorded slice = %+v, want the confirmed slice \"old\"", u.sliceInfo)
 			}
 		})
+	}
+}
+
+// overlapDP reports whether two slice meters were ever being installed at once.
+type overlapDP struct {
+	fakeDP
+	installing atomic.Int32
+	overlapped atomic.Bool
+}
+
+func (d *overlapDP) AddSliceInfo(*SliceInfo) error {
+	if d.installing.Add(1) > 1 {
+		d.overlapped.Store(true)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	d.installing.Add(-1)
+
+	return nil
+}
+
+// The uplink and downlink meters are separate commands, so requests served at once could leave
+// the uplink meter of one and the downlink meter of the other.
+func TestAddSliceInfoInstallsOneSliceAtATime(t *testing.T) {
+	dp := &overlapDP{}
+	u := &upf{Datapath: dp}
+
+	var wg sync.WaitGroup
+
+	for range 4 {
+		wg.Go(func() {
+			if err := u.addSliceInfo(&SliceInfo{}); err != nil {
+				t.Errorf("addSliceInfo: %v", err)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if dp.overlapped.Load() {
+		t.Error("two slice meters were installed at once")
 	}
 }
 

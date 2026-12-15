@@ -205,8 +205,9 @@ func (b *bess) SendEndMarkers(endMarkerList *[][]byte) error {
 
 // AddSliceInfo installs the slice meter, one entry per direction. It returns nil only when
 // the datapath confirmed both, an errUnconfirmed when an entry was not answered and may or
-// may not be installed, and another error when the datapath refused one. The entries are
-// separate commands, so after an error the meter of one direction may still have changed.
+// may not be installed, even if the other was refused, and another error when every entry
+// sent was answered and one was refused. The entries are separate commands, so after an
+// error the meter of one direction may still have changed.
 func (b *bess) AddSliceInfo(sliceInfo *SliceInfo) error {
 	var sliceMeterConfig SliceMeterConfig
 	sliceMeterConfig.N6RateBps = sliceInfo.uplinkMbr
@@ -224,16 +225,17 @@ func (b *bess) AddSliceInfo(sliceInfo *SliceInfo) error {
 	completed, succeeded, confirmed := b.GRPCJoin(1, Timeout, done)
 
 	// A batch that timed out is not confirmed, and neither is one that completed with a
-	// failed RPC, which the join counts as succeeded.
+	// failed RPC, which the join counts as succeeded. This goes first: a batch can hold both
+	// a lost command and a refused one, and a refusal alone would hide the lost one.
 	switch {
-	case completed && !succeeded:
-		logger.BessLog.Errorln(errGRPCCallFailed)
-
-		return ErrOperationFailedWithReason("slice meter", "the datapath refused the meter")
-	case !confirmed:
+	case !completed || !confirmed:
 		logger.BessLog.Errorln(errGRPCCallFailed)
 
 		return fmt.Errorf("slice meter: %w", errUnconfirmed)
+	case !succeeded:
+		logger.BessLog.Errorln(errGRPCCallFailed)
+
+		return ErrOperationFailedWithReason("slice meter", "the datapath refused the meter")
 	default:
 		return nil
 	}

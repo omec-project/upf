@@ -310,6 +310,17 @@ func TestAddSliceInfoReportsAFailedRPCAsUnconfirmed(t *testing.T) {
 	}
 }
 
+// The uplink meter goes unanswered and the downlink one is refused: a plain refusal would hide
+// that the uplink meter may still be installed.
+func TestAddSliceInfoReportsALostThenRefusedMeterAsUnconfirmed(t *testing.T) {
+	b := &bess{client: &firstLostThenRefusedStub{}}
+	b.readQciQosMap(&Conf{})
+
+	if err := b.AddSliceInfo(&SliceInfo{uplinkMbr: 100000, downlinkMbr: 100000}); !errors.Is(err, errUnconfirmed) {
+		t.Errorf("AddSliceInfo() = %v for a lost uplink and a refused downlink meter, want errUnconfirmed", err)
+	}
+}
+
 func TestAddSliceInfoReportsABatchThatTimedOutAsUnconfirmed(t *testing.T) {
 	shortTimeout(t)
 

@@ -123,7 +123,7 @@ func sendHTTPResp(status int, w http.ResponseWriter) {
 	case http.StatusInternalServerError:
 		resp["message"] = "Failed to add slice: the datapath refused the slice meter"
 	case http.StatusGatewayTimeout:
-		resp["message"] = "Slice not confirmed: the datapath did not answer, so the slice meter may or may not be installed"
+		resp["message"] = "Slice not confirmed: the datapath did not answer every command, so the slice meter may be installed, partly or not at all"
 	default:
 		resp["message"] = "Failed to add slice"
 	}
