@@ -135,10 +135,10 @@ func newSessionStatsNode(t *testing.T, stub flowMeasureStub) *PFCPNode {
 
 	err := store.PutSession(PFCPSession{
 		localSEID: statsTestFSEID,
-		PacketForwardingRules: PacketForwardingRules{pdrs: []pdr{
+		pdrs: []pdr{
 			{srcIface: access, ueAddress: ip2int(net.ParseIP(statsTestUEIP))},
 			{srcIface: core},
-		}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

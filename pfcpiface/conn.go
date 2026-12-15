@@ -367,14 +367,10 @@ func (pConn *PFCPConn) retryUnfinishedRemovals(sessions []PFCPSession) {
 	var wg sync.WaitGroup
 
 	for i, s := range sessions {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			_, finished[i] = pConn.upf.SendMsgToUPFWithCompletion(
 				upfMsgTypeDel, s.rulesToRemove(), PacketForwardingRules{})
-		}()
+		})
 	}
 
 	wg.Wait()

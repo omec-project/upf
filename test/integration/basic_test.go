@@ -143,7 +143,7 @@ func TestPFCPHeartbeats(t *testing.T) {
 
 	// The PFCP client does not answer heartbeat requests from the agent, so the
 	// client drives the exchange: each round trip must be answered by the agent.
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if err := pfcpClient.SendAndRecvHeartbeat(); err != nil {
 			t.Fatalf("heartbeat %d was not answered: %v", i, err)
 		}

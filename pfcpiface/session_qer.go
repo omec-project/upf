@@ -4,6 +4,8 @@
 package pfcpiface
 
 import (
+	"slices"
+
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/wmnsk/go-pfcp/ie"
 )
@@ -38,7 +40,7 @@ func (s *PFCPSession) UpdateQER(u qerUpdate) (qer, error) {
 func Intersect(a []uint32, b []uint32) []uint32 {
 	set := make([]uint32, 0)
 
-	for i := 0; i < len(a); i++ {
+	for i := range a {
 		if contains(b, a[i]) {
 			set = append(set, a[i])
 		}
@@ -48,17 +50,11 @@ func Intersect(a []uint32, b []uint32) []uint32 {
 }
 
 func contains(a []uint32, val uint32) bool {
-	for i := 0; i < len(a); i++ {
-		if val == a[i] {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(a, val)
 }
 
 func findItemIndex(slice []uint32, val uint32) int {
-	for i := 0; i < len(slice); i++ {
+	for i := range slice {
 		if val == slice[i] {
 			return i
 		}

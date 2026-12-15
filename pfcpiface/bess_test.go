@@ -60,7 +60,7 @@ func TestGRPCJoinReportsSuccessWhenEveryCallSucceeds(t *testing.T) {
 
 	done := make(chan rpcOutcome)
 
-	for i := 0; i < calls; i++ {
+	for range calls {
 		go func() { done <- rpcTaken }()
 	}
 
@@ -78,7 +78,7 @@ func TestGRPCJoinReportsFailureWhenAnyCallFails(t *testing.T) {
 	done := make(chan rpcOutcome)
 
 	// The failure is reported last, so it cannot be found by returning early.
-	for i := 0; i < calls-1; i++ {
+	for range calls - 1 {
 		go func() { done <- rpcTaken }()
 	}
 

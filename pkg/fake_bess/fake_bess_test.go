@@ -72,7 +72,7 @@ func pdrAddArg(pdrID uint64) *anypb.Any {
 	values := make([]*bess_pb.FieldData, 0, 8)
 	masks := make([]*bess_pb.FieldData, 0, 8)
 
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		values = append(values, intField(pdrID))
 		masks = append(masks, intField(0xFFFFFFFF))
 	}
@@ -103,7 +103,7 @@ func TestTheTablesCanBeReadWhileTheyAreBeingProgrammed(t *testing.T) {
 	go func() {
 		defer close(programmed)
 
-		for i := 0; i < rounds; i++ {
+		for i := range rounds {
 			// Half the adds repeat an earlier key, which is the path that rewrites a
 			// stored message rather than appending a new one.
 			_, err := b.service.ModuleCommand(context.Background(), &bess_pb.CommandRequest{
