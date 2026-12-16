@@ -193,8 +193,13 @@ The rules, written down once:
   interface.
 - **Several routes for the same prefix on one interface,** with different
   metrics (a backup route, for example): the one with the lowest metric
-  wins, as it does in the kernel. Routes with equal metrics are treated as
-  a multipath route (open question 1).
+  wins, as it does in the kernel. Routes with equal metrics, or one route
+  with several next hops, form a multipath route. Proposed (open question
+  1): of its next hops with a usable MAC, the one with the lowest gateway
+  address is programmed, and the route is reported as multipath; with none
+  usable, it goes to the drop gate like any unresolved route (below).
+  Choosing by address, not by the order netlink lists the next hops in,
+  gives the same choice from one reconcile to the next.
 - **Routes without a gateway** are attached networks if their prefix length
   is non-zero and their scope is not host. A neighbor on that interface
   inside the network, with a usable MAC, gets a `/32` route to itself, up to
@@ -220,11 +225,17 @@ The rules, written down once:
   entry has one and is in the kernel state REACHABLE, STALE, DELAY, PROBE,
   PERMANENT or NOARP. NOARP entries are set up so that the kernel never checks
   that the neighbor answers, and the Python uses their MAC today. A neighbor
-  that is FAILED or gone has no usable MAC; what then happens to its routes is
-  open question 2.
-- **Unresolved next hops:** a route whose next hop has no usable MAC is not
-  programmed, except the default route (above). It is reported as
-  unresolved and its next hop is probed (see section 5).
+  that is FAILED or gone has no usable MAC.
+- **Unresolved next hops:** proposed (open question 2), a route whose next
+  hop has no usable MAC maps to the drop gate, as the default route does
+  (above), whether the next hop never resolved or has failed since. That is
+  what the kernel does with the same tables: it keeps the route, keeps
+  trying to resolve the next hop, and drops the route's traffic meanwhile,
+  rather than sending it by a less specific route. The route is reported as
+  unresolved and its next hop is probed (see section 5); once the next hop
+  resolves, the next reconcile moves the route to it. STALE, DELAY and PROBE
+  count as usable, so a neighbor's normal aging changes nothing; only an
+  entry that has failed its probes moves its routes to the drop gate.
 
 ### 2. Applied state is read from BESS
 
@@ -453,10 +464,11 @@ do; it leaves the chart only after an image with the probe is pinned.
 - The controller takes the agent's flags for both inputs: `-config` for
   `upf.jsonc`, from which it reads the interface names, and `-bess` for the
   `bessd` address (default `localhost:10514`).
-- It serves the last reconcile over HTTP: desired, applied and unresolved
-  routes, the difference it found and applied, and recent errors. It
-  exports Prometheus counters and timings for reconciles, reconciles that
-  found a difference, refused operations, and the duration of each step.
+- It serves the last reconcile over HTTP: desired, applied, unresolved and
+  multipath routes, the difference it found and applied, and recent errors.
+  It exports Prometheus counters and timings for reconciles, reconciles that
+  found a difference, refused operations, and the duration of each step, and
+  gauges of unresolved and multipath routes.
 
 ### Performance
 
@@ -576,30 +588,44 @@ this plan replaces alive as a second code path.
   changes where routes come from: today's deployments take them from the pod's
   kernel routing table. Neighbor resolution in the datapath remains a possible
   later step. This plan takes two things from it: its Router fails closed,
-  dropping and counting traffic to an unresolved next hop (a data point for
-  open question 2), and its network-namespace tests check a peer's packet
-  capture through a MAC change and a removed gateway (a model for the
-  kernel-side and hardware tests).
+  dropping and counting traffic to an unresolved next hop (the behavior
+  proposed for open question 2), and its network-namespace tests check a
+  peer's packet capture through a MAC change and a removed gateway (a model
+  for the kernel-side and hardware tests).
 
 ## Open questions
 
 1. **Multipath routes.** A route with several next hops, or several routes
-   for one prefix with equal metrics, has no single gateway. Program the
-   first, skip the route, or report it as unsupported? The Python's
-   behavior here is undefined.
+   for one prefix with equal metrics, has no single gateway. Proposed:
+   program one next hop, the lowest gateway address among those with a
+   usable MAC, and report the route as multipath (section 1). Skipping the
+   prefix would drop the traffic the kernel delivers, or send it by a less
+   specific route; for a multipath default route, that is an outage. Taking
+   the first next hop in the order netlink lists them in could change from
+   one dump to the next and move the route back and forth. Spreading traffic
+   over the next hops would need a load-balancing module per route, and
+   nothing asks for that so far. The Python's behavior here is undefined.
+   Pending input from bgrewell on #1292.
 2. **A neighbor that fails.** When a programmed next hop's entry goes to
    FAILED or is deleted, should its routes (a) keep the last MAC until the
    kernel route goes, (b) be removed from BESS, so their traffic takes the
    next less specific route, or (c) point to the drop gate, failing closed?
-   Today the Python does (a); the router in `krsna1729/upf` does (c) (see
-   "Alternatives considered"). Options (b) and (c) are each one rule in
-   section 1 and need no state. Option (a) does need state: BESS records
-   only a route's MAC, not its gateway, so a read cannot tell "this route's
-   gateway failed" from "this route moved to a different gateway that is
-   not resolved yet", and keeping the MAC in the second case would send the
-   route's traffic to the old gateway. Doing (a) correctly means
-   remembering each route's gateway between reconciles, which this design
-   otherwise avoids.
+   Proposed: (c), as one rule for every route whose next hop has no usable
+   MAC, whether it never resolved or has failed since (section 1). It is
+   what the kernel does with the same tables, and what the router in
+   `krsna1729/upf` does (see "Alternatives considered"). Option (b) sends a
+   prefix's traffic by a less specific route, usually the default via
+   another gateway, so traffic meant for one network (an enterprise network
+   behind N6, say) can go somewhere else with no sign of it. Option (a),
+   which the Python does today, forwards to a gateway the kernel has given
+   up on, and it needs state: BESS records only a route's MAC, not its
+   gateway, so a read cannot tell "this route's gateway failed" from "this
+   route moved to a different gateway that is not resolved yet", and keeping
+   the MAC in the second case would send the route's traffic to the old
+   gateway. What would change the answer is evidence that sites rely on
+   traffic falling through to a less specific route when a gateway fails;
+   the parity traces and OnRamp runs (see "Testing") would show it. Pending
+   input from bgrewell on #1292.
 3. **The BESS commands.** Settled in PR 1. The bess image builds against
    DPDK 25.11 (Ubuntu 26.04's `libdpdk-dev`), whose `rte_fib_get_rib` and
    `rte_rib_get_nxt` are stable API, not marked experimental. Workers look
@@ -639,9 +665,12 @@ IPv6 routes are out of scope, as they are today.
   to set up. Each controller-side bug in the table above is a case, and so
   are a datapath holding routes the controller never set, or lacking ones
   it did; a neighbor inside an attached network but under a more specific
-  gateway route, which gets no `/32`; and a default route whose gateway is
+  gateway route, which gets no `/32`; a default route whose gateway is
   unresolved, or a default found on BESS's built-in drop, both of which end
-  on the drop gate after one reconcile and need nothing after that.
+  on the drop gate after one reconcile and need nothing after that; a route
+  whose next hop never resolved or has failed, which goes to the drop gate
+  and back to the next hop once it resolves; and a multipath route, which
+  gets its lowest usable gateway and moves to another when that one fails.
 - **Adapter:** against `pkg/fake_bess`, extended with `IPLookup` (including
   `dump` and `apply`), `Update` and the module graph. Cases include
   adoption, refused and uncertain operations, a route on a gate with nothing
@@ -668,12 +697,14 @@ IPv6 routes are out of scope, as they are today.
 
 ## Delivery sequence
 
-1. **This plan.** Agree the design and settle the open questions that block
-   the controller (1 and 2).
+1. **This plan.** Agreed in #1477. Open questions 1 and 2, which the
+   controller depends on, have proposed answers that PR 2 builds on; input
+   from bgrewell may revise them before Go becomes the chart default (step
+   7).
 2. **PR 1: `IPLookup` `dump` and `apply`.** The two commands, their
    messages in `module_msg.proto`, regenerated Go and Python bindings, and
    their module tests. `dump` is useful on its own: `bessctl` can show a
-   route table for the first time.
+   route table for the first time. Merged in #1479.
 3. **PR 2: the controller.** `pkg/routectl`: the kernel and datapath
    types, desired state from the kernel's tables, the diff, the probe rule,
    the `Datapath` interface and a fake. No netlink, no BESS.
