@@ -43,6 +43,7 @@
 #define USED(x) (void)(x)
 extern "C" {
 #include <rte_fib.h>
+#include <rte_rib.h>
 }
 #endif
 
@@ -68,6 +69,8 @@ class IPLookup final : public Module {
   CommandResponse CommandAdd(const bess::pb::IPLookupCommandAddArg &arg);
   CommandResponse CommandDelete(const bess::pb::IPLookupCommandDeleteArg &arg);
   CommandResponse CommandClear(const bess::pb::EmptyArg &arg);
+  CommandResponse CommandDump(const bess::pb::EmptyArg &arg);
+  CommandResponse CommandApply(const bess::pb::IPLookupCommandApplyArg &arg);
 
  private:
 #if RTE_VERSION < RTE_VERSION_NUM(19, 11, 0, 0)
