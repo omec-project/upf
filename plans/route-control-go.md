@@ -600,13 +600,14 @@ this plan replaces alive as a second code path.
    route's traffic to the old gateway. Doing (a) correctly means
    remembering each route's gateway between reconciles, which this design
    otherwise avoids.
-3. **The BESS commands.** Is the `rte_rib` iteration API stable (not
-   marked experimental) in the DPDK the bess image uses, and is walking it
-   while workers forward safe without a pause? If either answer is no,
-   `IPLookup` keeps its own copy for `dump` (see "Alternatives
-   considered"). And can a module command use `WorkerPauser`, as the server's
-   own handlers do, or does `apply` need a small hook in the server's
-   command path instead? All settled in PR 1.
+3. **The BESS commands.** Settled in PR 1. The bess image builds against
+   DPDK 25.11 (Ubuntu 26.04's `libdpdk-dev`), whose `rte_fib_get_rib` and
+   `rte_rib_get_nxt` are stable API, not marked experimental. Workers look
+   packets up in the table built from the RIB and never touch the RIB
+   itself, so `dump` is marked thread-safe and needs no pause. A module
+   command can use `WorkerPauser`: `Qos` and `WildcardMatch` already pause
+   the workers inside their own commands, so `apply` needs no hook in the
+   server.
 4. **Reconcile pacing.** How long to wait after an event before reconciling
    (on the order of 100 ms is the starting point), how often the safety
    timer reconciles (30 s), and how recently a next hop may have been probed

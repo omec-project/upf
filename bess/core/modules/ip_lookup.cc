@@ -39,6 +39,7 @@
 #include "../utils/ether.h"
 #include "../utils/format.h"
 #include "../utils/ip.h"
+#include "../worker.h"
 
 #define VECTOR_OPTIMIZATION 1
 
@@ -52,7 +53,14 @@ const Commands IPLookup::cmds = {
     {"delete", "IPLookupCommandDeleteArg",
      MODULE_CMD_FUNC(&IPLookup::CommandDelete), Command::THREAD_UNSAFE},
     {"clear", "EmptyArg", MODULE_CMD_FUNC(&IPLookup::CommandClear),
-     Command::THREAD_UNSAFE}};
+     Command::THREAD_UNSAFE},
+    // dump reads only the RIB, which workers never touch: they look packets
+    // up in the table DPDK builds from it.
+    {"dump", "EmptyArg", MODULE_CMD_FUNC(&IPLookup::CommandDump),
+     Command::THREAD_SAFE},
+    // apply pauses the running workers itself, for the whole batch.
+    {"apply", "IPLookupCommandApplyArg",
+     MODULE_CMD_FUNC(&IPLookup::CommandApply), Command::THREAD_SAFE}};
 
 CommandResponse IPLookup::Init(const bess::pb::IPLookupArg &arg) {
 #if RTE_VERSION < RTE_VERSION_NUM(19, 11, 0, 0)
@@ -295,6 +303,68 @@ CommandResponse IPLookup::CommandClear(const bess::pb::EmptyArg &) {
   }
 #endif
   return CommandSuccess();
+}
+
+CommandResponse IPLookup::CommandDump(const bess::pb::EmptyArg &) {
+#if RTE_VERSION < RTE_VERSION_NUM(19, 11, 0, 0)
+  return CommandFailure(ENOTSUP, "dump needs DPDK 19.11 or later");
+#else
+  bess::pb::IPLookupCommandDumpResponse resp;
+
+  // The default route is kept outside the FIB.
+  bess::pb::IPLookupCommandAddArg *route = resp.add_routes();
+  route->set_prefix("0.0.0.0");
+  route->set_prefix_len(0);
+  route->set_gate(default_gate_);
+
+  struct rte_rib *rib = rte_fib_get_rib(lpm_);
+  if (!rib) {
+    return CommandFailure(EINVAL, "the FIB has no RIB");
+  }
+
+  // Every route in the RIB is more specific than 0.0.0.0/0, so walking the
+  // routes under it lists them all.
+  struct rte_rib_node *node = nullptr;
+  while ((node = rte_rib_get_nxt(rib, 0, 0, node, RTE_RIB_GET_NXT_ALL))) {
+    uint32_t ip;
+    uint8_t depth;
+    uint64_t next_hop;
+    if (rte_rib_get_ip(node, &ip) || rte_rib_get_depth(node, &depth) ||
+        rte_rib_get_nh(node, &next_hop)) {
+      return CommandFailure(rte_errno, "DPDK error: %s",
+                            rte_strerror(rte_errno));
+    }
+    route = resp.add_routes();
+    route->set_prefix(bess::utils::ToIpv4Address(be32_t(ip)));
+    route->set_prefix_len(depth);
+    route->set_gate(next_hop);
+  }
+
+  return CommandSuccess(resp);
+#endif
+}
+
+CommandResponse IPLookup::CommandApply(
+    const bess::pb::IPLookupCommandApplyArg &arg) {
+  bess::pb::IPLookupCommandApplyResponse resp;
+  if (arg.deletes_size() == 0 && arg.adds_size() == 0) {
+    return CommandSuccess(resp);
+  }
+
+  // Changing the FIB is not safe while a worker looks packets up in it.
+  // WorkerPauser pauses only the workers that are running and resumes exactly
+  // those when it goes out of scope, so workers a client had paused itself
+  // stay paused.
+  WorkerPauser wp;
+
+  for (const auto &del : arg.deletes()) {
+    *resp.add_deletes() = CommandDelete(del).error();
+  }
+  for (const auto &add : arg.adds()) {
+    *resp.add_adds() = CommandAdd(add).error();
+  }
+
+  return CommandSuccess(resp);
 }
 
 ADD_MODULE(IPLookup, "ip_lookup",

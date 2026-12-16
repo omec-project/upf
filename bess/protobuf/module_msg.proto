@@ -36,6 +36,7 @@ package bess.pb;
 
 option go_package = "github.com/omec-project/upf-epc/pfcpiface/bess_pb";
 
+import "error.proto";
 import "util_msg.proto";
 
 // Module-specific messages.
@@ -160,6 +161,45 @@ message IPLookupCommandDeleteArg {
  * Example use in bessctl: `myiplookuptable.clear()`
  */
 message IPLookupCommandClearArg {}
+
+/**
+ * The IPLookup module has a command `dump()` which takes no parameters and
+ * returns every route in the table. The routes are read from the table DPDK
+ * builds its lookup from, not from a copy, so they are what the module
+ * forwards with. The default route, `0.0.0.0/0`, is always listed first; its
+ * gate is the built-in drop gate (8192) when none has been set.
+ * Needs DPDK 19.11 or later.
+ * Example use in bessctl: `table.dump()`
+ */
+message IPLookupCommandDumpResponse {
+  repeated IPLookupCommandAddArg routes = 1;  /// The routes in the table
+}
+
+/**
+ * The IPLookup module has a command `apply(...)` which makes a batch of route
+ * changes in one call: first every delete, then every add, each in order. An
+ * add for a prefix already in the table moves it to the new gate. The module
+ * pauses the running workers for the batch and resumes exactly those, so a
+ * client never needs to pause them itself and can call `apply` while they
+ * run. An entry that fails does not stop the others; the response reports
+ * each entry's result. An empty batch changes nothing and pauses nothing.
+ * Example use in bessctl:
+ * `table.apply(deletes=[{'prefix': '10.0.0.0', 'prefix_len': 8}],
+ *              adds=[{'prefix': '10.1.0.0', 'prefix_len': 16, 'gate': 2}])`
+ */
+message IPLookupCommandApplyArg {
+  repeated IPLookupCommandDeleteArg deletes = 1;  /// Routes to remove
+  repeated IPLookupCommandAddArg adds = 2;        /// Routes to add or move
+}
+
+/**
+ * The result of an `apply(...)`: one entry per delete and per add, in the
+ * order they were given. A code of 0 means the entry succeeded.
+ */
+message IPLookupCommandApplyResponse {
+  repeated Error deletes = 1;  /// The result of each delete
+  repeated Error adds = 2;     /// The result of each add
+}
 
 /**
  * The L2Forward module forwards traffic via exact match over the Ethernet
