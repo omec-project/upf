@@ -107,6 +107,8 @@ class BessIPLookupTest(BessModuleTestCase):
             ],
         )
 
+        # clear removes the default route along with the rest.
+        ipl.add(prefix="0.0.0.0", prefix_len=0, gate=4)
         ipl.clear()
         self.assertEqual(self.routes(ipl), [("0.0.0.0", 0, DROP_GATE)])
 
@@ -131,11 +133,17 @@ class BessIPLookupTest(BessModuleTestCase):
                 {"prefix": "30.0.0.0", "prefix_len": 8, "gate": 4},
                 {"prefix": "40.0.0.0", "prefix_len": 33, "gate": 4},
                 {"prefix": "50.0.0.0", "prefix_len": 8, "gate": 9000},
+                # 0 if narrowed to 16 bits before it is checked
+                {"prefix": "60.0.0.0", "prefix_len": 8, "gate": 65536},
                 {"prefix": "0.0.0.0", "prefix_len": 0, "gate": 8191},
             ],
         )
         self.assertEqual([e.code for e in res.deletes], [0, errno.ENOENT, errno.EINVAL])
-        self.assertEqual([e.code for e in res.adds], [0, 0, errno.EINVAL, errno.EINVAL, 0])
+        self.assertIn("20.0.0.0/8", res.deletes[1].errmsg)
+        self.assertEqual(
+            [e.code for e in res.adds],
+            [0, 0, errno.EINVAL, errno.EINVAL, errno.EINVAL, 0],
+        )
         self.assertEqual(
             sorted(self.routes(ipl)),
             [("0.0.0.0", 0, 8191), ("10.1.0.0", 16, 3), ("30.0.0.0", 8, 4)],

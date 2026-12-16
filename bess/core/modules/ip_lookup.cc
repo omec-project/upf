@@ -43,7 +43,9 @@
 
 #define VECTOR_OPTIMIZATION 1
 
-static inline int is_valid_gate(gate_idx_t gate) {
+// Takes the gate as the client sent it: narrowed to gate_idx_t first, an
+// out-of-range one could wrap around to a valid gate.
+static inline bool is_valid_gate(uint64_t gate) {
   return (gate < MAX_GATES || gate == DROP_GATE);
 }
 
@@ -234,7 +236,6 @@ ParsedPrefix IPLookup::ParseIpv4Prefix(const std::string &prefix,
 
 CommandResponse IPLookup::CommandAdd(
     const bess::pb::IPLookupCommandAddArg &arg) {
-  gate_idx_t gate = arg.gate();
   uint64_t prefix_len = arg.prefix_len();
   ParsedPrefix prefix = ParseIpv4Prefix(arg.prefix(), prefix_len);
   if (std::get<0>(prefix)) {
@@ -242,9 +243,10 @@ CommandResponse IPLookup::CommandAdd(
                           std::get<1>(prefix).c_str());
   }
 
-  if (!is_valid_gate(gate)) {
-    return CommandFailure(EINVAL, "Invalid gate: %hu", gate);
+  if (!is_valid_gate(arg.gate())) {
+    return CommandFailure(EINVAL, "Invalid gate: %" PRIu64, arg.gate());
   }
+  gate_idx_t gate = arg.gate();
 
   if (prefix_len == 0) {
     default_gate_ = gate;
@@ -257,7 +259,9 @@ CommandResponse IPLookup::CommandAdd(
     int ret = rte_fib_add(lpm_, net_addr.value(), prefix_len, next_hop);
 #endif
     if (ret) {
-      return CommandFailure(-ret, "rpm_lpm_add() failed");
+      return CommandFailure(-ret, "Failed to add %s/%" PRIu64 ": %s",
+                            arg.prefix().c_str(), prefix_len,
+                            rte_strerror(-ret));
     }
   }
 
@@ -283,7 +287,9 @@ CommandResponse IPLookup::CommandDelete(
     int ret = rte_fib_delete(lpm_, net_addr.value(), prefix_len);
 #endif
     if (ret) {
-      return CommandFailure(-ret, "rpm_lpm_delete() failed");
+      return CommandFailure(-ret, "Failed to delete %s/%" PRIu64 ": %s",
+                            arg.prefix().c_str(), prefix_len,
+                            rte_strerror(-ret));
     }
   }
 
@@ -291,6 +297,9 @@ CommandResponse IPLookup::CommandDelete(
 }
 
 CommandResponse IPLookup::CommandClear(const bess::pb::EmptyArg &) {
+  // The default route is kept outside the FIB.
+  default_gate_ = DROP_GATE;
+
 #if RTE_VERSION < RTE_VERSION_NUM(19, 11, 0, 0)
   rte_lpm_delete_all(lpm_);
 #else
