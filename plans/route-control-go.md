@@ -176,12 +176,13 @@ few cheap reads per reconcile (see "Performance").
 
 ### 1. Desired state comes from the kernel
 
-Each reconcile dumps the main routing table and the neighbor table, asking
-the kernel to return only the watched interfaces' entries, and computes the
-desired BESS routes from them. The subscription to route and neighbor
-events is opened before the first reconcile, so a change made during that
-first dump schedules another reconcile. If the subscription reports an
-error or overflow, it is reopened and a reconcile is scheduled.
+Each reconcile dumps the IPv4 main routing table, on every interface, since
+a more specific route on another interface decides where the kernel sends an
+address, and the neighbor table's entries on the watched interfaces, and
+computes the desired BESS routes from them. The subscription to route and
+neighbor events is opened before the first reconcile, so a change made
+during that first dump schedules another reconcile. If the subscription
+reports an error or overflow, it is reopened and a reconcile is scheduled.
 
 The rules, written down once:
 
@@ -306,7 +307,8 @@ is destroyed once a read finds that no route points to it and no desired
 route needs it (see "Order within a batch" in section 4), so the adapter
 keeps no counts.
 
-The exact signatures are settled in PR 2. The point of the
+PR 2 settles the signatures in `pkg/routectl`, with a `Kernel` interface
+beside this one for the kernel's tables and the probe. The point of the
 interface is that module naming and gate wiring stay in the adapter, so the
 module-per-next-hop scheme can change later without touching the
 controller, and the controller can be tested against a fake.

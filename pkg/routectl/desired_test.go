@@ -1,0 +1,253 @@
+// SPDX-FileCopyrightText: 2026 The Linux Foundation
+// SPDX-License-Identifier: Apache-2.0
+
+package routectl
+
+import (
+	"fmt"
+	"net/netip"
+	"testing"
+)
+
+func TestDesire(t *testing.T) {
+	cases := []struct {
+		name       string
+		routes     []KernelRoute
+		neighbors  []Neighbor
+		want       []Route
+		unresolved []RouteKey
+		multipath  []RouteKey
+		probe      []NextHop
+	}{
+		{
+			name: "no routes: each interface's default goes to the drop gate",
+			want: defaults(),
+		},
+		{
+			name:      "default route through a resolved gateway",
+			routes:    []KernelRoute{via("0.0.0.0/0", core, "10.0.1.1")},
+			neighbors: []Neighbor{neigh(core, "10.0.1.1", macA, NeighReachable)},
+			want:      []Route{rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA)},
+			probe:     []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			// From the #1292 review: a default route in another table
+			// deleted the main one.
+			name: "a route in another table is ignored",
+			routes: []KernelRoute{
+				via("0.0.0.0/0", core, "10.0.1.1"),
+				func() KernelRoute { r := via("0.0.0.0/0", core, "10.0.9.9"); r.Table = 100; return r }(),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighReachable),
+				neigh(core, "10.0.9.9", macB, NeighReachable),
+			},
+			want:  []Route{rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA)},
+			probe: []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			name:       "a gateway with no neighbor entry: drop gate, reported, probed",
+			routes:     []KernelRoute{via("192.168.0.0/16", core, "10.0.1.1")},
+			want:       append(defaults(), rt(core, "192.168.0.0/16", "")),
+			unresolved: []RouteKey{key(core, "192.168.0.0/16")},
+			probe:      []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			name:       "a failed gateway: drop gate, not the last MAC",
+			routes:     []KernelRoute{via("192.168.0.0/16", core, "10.0.1.1")},
+			neighbors:  []Neighbor{neigh(core, "10.0.1.1", macA, NeighFailed)},
+			want:       append(defaults(), rt(core, "192.168.0.0/16", "")),
+			unresolved: []RouteKey{key(core, "192.168.0.0/16")},
+			probe:      []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			name:      "a stale gateway is usable and probed",
+			routes:    []KernelRoute{via("192.168.0.0/16", core, "10.0.1.1")},
+			neighbors: []Neighbor{neigh(core, "10.0.1.1", macA, NeighStale)},
+			want:      append(defaults(), rt(core, "192.168.0.0/16", macA)),
+			probe:     []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			name: "permanent and NOARP gateways are usable and never probed",
+			routes: []KernelRoute{
+				via("192.168.0.0/16", core, "10.0.1.1"),
+				via("172.16.0.0/12", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighPermanent),
+				neigh(acc, "10.0.0.1", macB, NeighNoARP),
+			},
+			want: append(defaults(), rt(core, "192.168.0.0/16", macA), rt(acc, "172.16.0.0/12", macB)),
+		},
+		{
+			name:       "a NOARP entry with a zero MAC is not usable",
+			routes:     []KernelRoute{via("192.168.0.0/16", core, "10.0.1.1")},
+			neighbors:  []Neighbor{neigh(core, "10.0.1.1", "00:00:00:00:00:00", NeighNoARP)},
+			want:       append(defaults(), rt(core, "192.168.0.0/16", "")),
+			unresolved: []RouteKey{key(core, "192.168.0.0/16")},
+		},
+		{
+			// From the #1292 review: the same gateway on both interfaces
+			// landed on an empty gate.
+			name: "the same gateway address on both interfaces resolves on each",
+			routes: []KernelRoute{
+				via("0.0.0.0/0", core, "10.0.0.1"),
+				via("192.168.0.0/16", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.1", macB, NeighReachable),
+			},
+			want: []Route{
+				rt(acc, "0.0.0.0/0", ""), rt(acc, "192.168.0.0/16", macB),
+				rt(core, "0.0.0.0/0", macA),
+			},
+			probe: []NextHop{hop(acc, "10.0.0.1"), hop(core, "10.0.0.1")},
+		},
+		{
+			name: "the lowest metric wins; the backup route is not programmed",
+			routes: []KernelRoute{
+				metric(via("0.0.0.0/0", core, "10.0.1.2"), 200),
+				metric(via("0.0.0.0/0", core, "10.0.1.1"), 100),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighReachable),
+				neigh(core, "10.0.1.2", macB, NeighReachable),
+			},
+			want:  []Route{rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA)},
+			probe: []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			name: "multipath from equal metrics: the lowest gateway address",
+			routes: []KernelRoute{
+				via("0.0.0.0/0", core, "10.0.1.2"),
+				via("0.0.0.0/0", core, "10.0.1.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighReachable),
+				neigh(core, "10.0.1.2", macB, NeighReachable),
+			},
+			want:      []Route{rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA)},
+			multipath: []RouteKey{key(core, "0.0.0.0/0")},
+			probe:     []NextHop{hop(core, "10.0.1.1"), hop(core, "10.0.1.2")},
+		},
+		{
+			name:   "multipath from next hops: the lowest gateway with a usable MAC",
+			routes: []KernelRoute{via("0.0.0.0/0", core, "10.0.1.2", "10.0.1.1")},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighFailed),
+				neigh(core, "10.0.1.2", macB, NeighReachable),
+			},
+			want:      []Route{rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macB)},
+			multipath: []RouteKey{key(core, "0.0.0.0/0")},
+			probe:     []NextHop{hop(core, "10.0.1.1"), hop(core, "10.0.1.2")},
+		},
+		{
+			name:       "multipath with no usable gateway goes to the drop gate",
+			routes:     []KernelRoute{via("0.0.0.0/0", core, "10.0.1.2", "10.0.1.1")},
+			want:       defaults(),
+			unresolved: []RouteKey{key(core, "0.0.0.0/0")},
+			multipath:  []RouteKey{key(core, "0.0.0.0/0")},
+			probe:      []NextHop{hop(core, "10.0.1.1"), hop(core, "10.0.1.2")},
+		},
+		{
+			name:   "an attached network: a route per usable neighbor, none for the network",
+			routes: []KernelRoute{onLink("10.0.0.0/24", acc)},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.5", macA, NeighReachable),
+				neigh(acc, "10.0.0.6", macB, NeighFailed),
+				neigh(acc, "10.0.0.7", macC, NeighIncomplete),
+				neigh(acc, "10.0.1.5", macC, NeighReachable), // outside the network
+			},
+			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA)),
+			probe: []NextHop{hop(acc, "10.0.0.5")},
+		},
+		{
+			name: "no /32 for a neighbor under a more specific gateway route",
+			routes: []KernelRoute{
+				onLink("10.0.0.0/24", acc),
+				via("10.0.0.128/25", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.200", macB, NeighReachable),
+			},
+			want: append(defaults(),
+				rt(acc, "10.0.0.1/32", macA),
+				rt(acc, "10.0.0.128/25", macA)),
+			probe: []NextHop{hop(acc, "10.0.0.1")},
+		},
+		{
+			name: "no /32 when a more specific route is on another interface",
+			routes: []KernelRoute{
+				onLink("10.0.0.0/24", acc),
+				onLink("10.0.0.0/28", "eth9"),
+			},
+			neighbors: []Neighbor{neigh(acc, "10.0.0.5", macA, NeighReachable)},
+			want:      defaults(),
+		},
+		{
+			name: "no /32 when the kernel would drop the address",
+			routes: []KernelRoute{
+				onLink("10.0.0.0/24", acc),
+				func() KernelRoute { r := onLink("10.0.0.0/28", acc); r.Type = 6; return r }(), // blackhole
+			},
+			neighbors: []Neighbor{neigh(acc, "10.0.0.5", macA, NeighReachable)},
+			want:      defaults(),
+		},
+		{
+			name: "host-scope, unwatched-interface, IPv6 and IPv6-gateway routes are ignored",
+			routes: []KernelRoute{
+				func() KernelRoute { r := onLink("10.9.0.0/16", acc); r.Scope = ScopeHost; return r }(),
+				via("10.8.0.0/16", "eth9", "10.0.9.1"),
+				{
+					Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("2001:db8::/32"),
+					NextHops: []NextHop{hop(core, "2001:db8::1")},
+				},
+				{
+					Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("10.7.0.0/16"),
+					NextHops: []NextHop{hop(core, "fe80::1")},
+				},
+			},
+			neighbors: []Neighbor{neigh(acc, "10.9.0.5", macA, NeighReachable)},
+			want:      defaults(),
+		},
+		{
+			name:   "a default route with no gateway goes to the drop gate",
+			routes: []KernelRoute{onLink("0.0.0.0/0", core)},
+			want:   defaults(),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Desire(ifaces, tc.routes, tc.neighbors)
+			checkRoutes(t, "routes", d.Routes, sortedRoutes(tc.want...))
+			checkKeys(t, "unresolved", d.Unresolved, tc.unresolved)
+			checkKeys(t, "multipath", d.Multipath, tc.multipath)
+			checkHops(t, "probe", d.Probe, tc.probe)
+		})
+	}
+}
+
+func TestDesireCapsNeighborsPerNetwork(t *testing.T) {
+	var neighbors []Neighbor
+
+	for i := range MaxNeighborsPerNetwork + 1 {
+		addr := fmt.Sprintf("10.1.%d.%d", (i+1)/256, (i+1)%256)
+		neighbors = append(neighbors, neigh(acc, addr, macA, NeighReachable))
+	}
+
+	d := Desire(ifaces, []KernelRoute{onLink("10.1.0.0/16", acc)}, neighbors)
+
+	if got := len(d.Routes) - 2; got != MaxNeighborsPerNetwork {
+		t.Fatalf("got %d neighbor routes, want %d", got, MaxNeighborsPerNetwork)
+	}
+
+	// The lowest addresses are kept: the last one, 10.1.2.1, is left out.
+	for _, r := range d.Routes {
+		if r.Prefix == netip.MustParsePrefix("10.1.2.1/32") {
+			t.Errorf("kept %v, the highest address", r)
+		}
+	}
+}
