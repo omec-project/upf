@@ -337,7 +337,9 @@ func TestDesire(t *testing.T) {
 			},
 			want:      append(defaults(), rt(acc, "10.0.0.5/32", macB)),
 			multipath: []RouteKey{key(acc, "10.0.0.5/32"), key(core, "10.0.0.5/32")},
-			probe:     []NextHop{hop(acc, "10.0.0.5")},
+			// core has no entry for the host; probing makes the kernel
+			// resolve it.
+			probe: []NextHop{hop(acc, "10.0.0.5"), hop(core, "10.0.0.5")},
 		},
 		{
 			// The kernel drops while it resolves the neighbor; it doesn't
@@ -403,6 +405,24 @@ func TestDesire(t *testing.T) {
 			},
 			multipath: []RouteKey{key(acc, "10.0.0.0/24"), key(core, "10.0.0.0/24")},
 			probe:     []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			// One route with a direct hop and a gateway on one interface:
+			// resolved hosts get /32s, and every other address takes the
+			// gateway, as the multipath rule picks it.
+			name: "a multipath route with a direct hop and a gateway keeps the gateway",
+			routes: []KernelRoute{{
+				Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("10.0.0.0/24"),
+				NextHops: []NextHop{{Iface: acc}, hop(acc, "10.0.0.1")},
+			}},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", macB, NeighReachable),
+			},
+			want: append(defaults(),
+				rt(acc, "10.0.0.0/24", macA), rt(acc, "10.0.0.1/32", macA), rt(acc, "10.0.0.5/32", macB)),
+			multipath: []RouteKey{key(acc, "10.0.0.0/24")},
+			probe:     []NextHop{hop(acc, "10.0.0.1"), hop(acc, "10.0.0.5")},
 		},
 		{
 			name: "a multipath route with only on-link next hops is reported",

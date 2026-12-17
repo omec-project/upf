@@ -68,17 +68,29 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 		}
 	}
 
+	winners := prefixWinners(main)
+
 	for key, c := range chosen {
 		// Of routes tied on the prefix, the kernel uses the first; an
 		// attached network that comes after a gateway route is not used.
 		if c.onLink && key.Prefix.Bits() > 0 {
-			if r := kernelRouteFor(main, key.Prefix); r != nil && r.Type == RouteUnicast && reachesOnLink(r, key.Iface) {
+			if r := winners[key.Prefix]; r.Type == RouteUnicast && reachesOnLink(r, key.Iface) {
 				attached[key] = r
 			}
 		}
 	}
 
 	hosts := b.addAttachedHosts(attached, main)
+
+	for key := range attached {
+		// An attached /32 names its one host, so a host the kernel has no
+		// entry for yet is probed, which makes the kernel resolve it. A
+		// wider network's unseen hosts can't be listed; see the plan.
+		hop := NextHop{Iface: key.Iface, Gateway: key.Prefix.Addr()}
+		if _, ok := b.neighs[hop]; key.Prefix.IsSingleIP() && !ok {
+			b.probe[hop] = true
+		}
+	}
 
 	for key, c := range chosen {
 		if hosts[key] {
@@ -282,6 +294,22 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []Ke
 	}
 
 	return added
+}
+
+// prefixWinners maps each prefix in main to the route the kernel uses for
+// it among the routes with exactly that prefix: the lowest metric, and the
+// first in the kernel's order among those tied.
+func prefixWinners(main []KernelRoute) map[netip.Prefix]*KernelRoute {
+	winners := make(map[netip.Prefix]*KernelRoute, len(main))
+
+	for i := range main {
+		r := &main[i]
+		if best := winners[r.Prefix]; best == nil || r.Metric < best.Metric {
+			winners[r.Prefix] = r
+		}
+	}
+
+	return winners
 }
 
 // kernelRouteFor returns the route the kernel would use for the addresses

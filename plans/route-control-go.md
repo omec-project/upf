@@ -232,6 +232,15 @@ The rules, written down once:
   reply (which needs the UPF's MAC) makes the kernel learn it, and its `/32`
   follows. A tied gateway route that comes after the attached network is
   still programmed for that fallback.
+- **Hosts the kernel has not seen yet:** an attached `/32` names its one
+  host, so the controller probes it even with no neighbor entry. A wider
+  network's unseen hosts can't be listed, so the kernel learns each one
+  when it sends to the UPF host: its ARP request for the UPF's address
+  creates the entry. A gNB on an attached access network does that with its
+  first uplink packet; a data network host does it when it replies through
+  the router, as above. On an interface with no default route, often
+  access, an unseen host is unreachable until it sends first. Validation
+  checks this from a cold neighbor table (Testing).
 - **The default route:** desired state always holds `0.0.0.0/0` on every
   watched interface, and the controller sets it but never deletes it. Via a
   gateway with a usable MAC, it maps to that gateway. With no kernel default
@@ -721,7 +730,11 @@ IPv6 routes are out of scope, as they are today.
   host's kernel tables, twelve of them recording where main differs from the
   intent), run against both implementations.
 - **Hardware:** before/after runs on an Aether OnRamp site with af_packet and
-  the full pod (offered by bgrewell), and on the upf-testbed with DPDK.
+  the full pod (offered by bgrewell), and on the upf-testbed with DPDK. Each
+  includes a start from a cold neighbor table (`ip neigh flush` on both
+  interfaces): traffic to a host on an attached network, on access and on
+  core, must reach it once the host has sent to the UPF host, and its `/32`
+  must follow.
 
 ## Delivery sequence
 
