@@ -184,7 +184,25 @@ neighbor events is opened before the first reconcile, so a change made
 during that first dump schedules another reconcile. If the subscription
 reports an error or overflow, it is reopened and a reconcile is scheduled.
 
-The rules, written down once:
+The rules at a glance, one row per kind of destination on a watched
+interface. "Usable" means the neighbor entry has a non-zero MAC and a state
+in which the kernel uses it (below); "checked" means any state but
+PERMANENT and NOARP, which the kernel never checks.
+
+| Destination | BESS route | Reported | Probed |
+|---|---|---|---|
+| Route in another table, limited to one TOS value, IPv6, or not unicast | None; ignored | No | No |
+| Prefix whose kernel route has a gateway | Prefix → lowest usable IPv4 gateway's MAC; drop if none is usable (an IPv6 gateway is never usable) | Unresolved if dropped; multipath if several gateways | Each IPv4 gateway, unless its entry is unchecked |
+| Same prefix, several routes on one interface | Lowest metric wins; equal metrics form one multipath route | Multipath, if tied | As above |
+| Default route | Always present on each interface: the gateway's MAC as above, or drop if there is no kernel default or it has no gateway | Unresolved if its gateway isn't usable | As above |
+| Attached network (on-link, scope not host, not `/0`, first among tied routes) | None for the network itself, unless its route also has a gateway (then as a gateway route) | Multipath if several next hops | An attached `/32` with no neighbor entry |
+| Usable neighbor on that network, which is the kernel's route for its address | `/32` → its MAC, within 512 routes per network | No | Unless unchecked |
+| Unresolved neighbor there (resolving or FAILED, checked) | `/32` → drop, within the same 512, after usable ones; none if the network's route has a gateway, so its traffic takes the gateway | Unresolved, if dropped | Yes, up to 512 per network |
+| Unusable neighbor in an unchecked state | None | No | No |
+| Neighbor under a more specific route (any interface) | No `/32`; that route decides | No | No |
+| Address the kernel has never resolved | None; takes the next route BESS holds, usually the default | No | No; learned from the host's ARP request |
+
+The rules in detail:
 
 - **Interfaces:** `access.ifname` and `core.ifname` from `upf.jsonc`.
 - **Routes:** IPv4, the main table (254) only, type unicast, output
