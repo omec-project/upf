@@ -151,7 +151,7 @@ func TestDesire(t *testing.T) {
 			probe:      []NextHop{hop(core, "10.0.1.1"), hop(core, "10.0.1.2")},
 		},
 		{
-			name:   "an attached network: a route per usable neighbor, none for the network, probes for the rest",
+			name:   "an attached network: a route per usable neighbor, the network on the drop gate, probes for the rest",
 			routes: []KernelRoute{onLink("10.0.0.0/24", acc)},
 			neighbors: []Neighbor{
 				neigh(acc, "10.0.0.5", macA, NeighReachable),
@@ -159,7 +159,7 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.0.7", macC, NeighIncomplete),
 				neigh(acc, "10.0.1.5", macC, NeighReachable), // outside the network
 			},
-			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA)),
+			want:  append(defaults(), rt(acc, "10.0.0.0/24", ""), rt(acc, "10.0.0.5/32", macA)),
 			probe: []NextHop{hop(acc, "10.0.0.5"), hop(acc, "10.0.0.6"), hop(acc, "10.0.0.7")},
 		},
 		{
@@ -173,7 +173,7 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.0.200", macB, NeighReachable),
 			},
 			want: append(defaults(),
-				rt(acc, "10.0.0.1/32", macA),
+				rt(acc, "10.0.0.0/24", ""), rt(acc, "10.0.0.1/32", macA),
 				rt(acc, "10.0.0.128/25", macA)),
 			probe: []NextHop{hop(acc, "10.0.0.1")},
 		},
@@ -184,7 +184,7 @@ func TestDesire(t *testing.T) {
 				onLink("10.0.0.0/28", "eth9"),
 			},
 			neighbors: []Neighbor{neigh(acc, "10.0.0.5", macA, NeighReachable)},
-			want:      defaults(),
+			want:      append(defaults(), rt(acc, "10.0.0.0/24", "")),
 		},
 		{
 			name: "no /32 when the kernel would drop the address",
@@ -193,7 +193,7 @@ func TestDesire(t *testing.T) {
 				func() KernelRoute { r := onLink("10.0.0.0/28", acc); r.Type = 6; return r }(), // blackhole
 			},
 			neighbors: []Neighbor{neigh(acc, "10.0.0.5", macA, NeighReachable)},
-			want:      defaults(),
+			want:      append(defaults(), rt(acc, "10.0.0.0/24", "")),
 		},
 		{
 			name: "host-scope, unwatched-interface and IPv6 routes are ignored",
@@ -258,7 +258,8 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.0.5", macA, NeighReachable),
 				neigh(core, "10.0.1.1", macB, NeighReachable),
 			},
-			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA), rt(core, "10.0.0.0/24", macB)),
+			want: append(defaults(),
+				rt(acc, "10.0.0.0/24", ""), rt(acc, "10.0.0.5/32", macA), rt(core, "10.0.0.0/24", macB)),
 			probe: []NextHop{hop(acc, "10.0.0.5"), hop(core, "10.0.1.1")},
 		},
 		{
@@ -274,7 +275,7 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.0.5", macB, NeighReachable),
 			},
 			want: append(defaults(),
-				rt(acc, "10.0.0.0/24", macA), rt(acc, "10.0.0.1/32", macA), rt(acc, "10.0.0.5/32", macB)),
+				rt(acc, "10.0.0.0/24", ""), rt(acc, "10.0.0.1/32", macA), rt(acc, "10.0.0.5/32", macB)),
 			probe: []NextHop{hop(acc, "10.0.0.1"), hop(acc, "10.0.0.5")},
 		},
 		{
@@ -333,9 +334,24 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.0.1", macA, NeighReachable),
 				neigh(acc, "10.0.0.5", macB, NeighReachable),
 			},
-			want:      append(defaults(), rt(acc, "10.0.0.5/32", macB)),
+			want:      append(defaults(), rt(acc, "10.0.0.5/32", macB), rt(core, "10.0.0.5/32", "")),
 			multipath: []RouteKey{key(acc, "10.0.0.5/32"), key(core, "10.0.0.5/32")},
 			probe:     []NextHop{hop(acc, "10.0.0.5")},
+		},
+		{
+			// The kernel drops while it resolves the neighbor; it doesn't
+			// fall back to the tied gateway route.
+			name: "an on-link /32 first among tied routes, unresolved: drop",
+			routes: []KernelRoute{
+				onLink("10.0.0.5/32", acc),
+				via("10.0.0.5/32", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", "", NeighFailed),
+			},
+			want:  append(defaults(), rt(acc, "10.0.0.5/32", "")),
+			probe: []NextHop{hop(acc, "10.0.0.5")},
 		},
 		{
 			name: "a gateway route first among tied /32 routes wins over the neighbor",
@@ -351,12 +367,46 @@ func TestDesire(t *testing.T) {
 			probe: []NextHop{hop(acc, "10.0.0.1")},
 		},
 		{
+			// The kernel drops while it resolves 10.0.0.5; it never sends
+			// that traffic to the default gateway.
+			name: "an attached host without a MAC drops rather than taking a working default",
+			routes: []KernelRoute{
+				via("0.0.0.0/0", core, "10.0.1.1"),
+				onLink("10.0.0.0/24", core),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighReachable),
+				neigh(core, "10.0.0.5", "", NeighFailed),
+			},
+			want: []Route{
+				rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA), rt(core, "10.0.0.0/24", ""),
+			},
+			probe: []NextHop{hop(core, "10.0.0.5"), hop(core, "10.0.1.1")},
+		},
+		{
+			name: "an on-link multipath network drops rather than taking a working default",
+			routes: []KernelRoute{
+				via("0.0.0.0/0", core, "10.0.1.1"),
+				{
+					Table: MainTable, Type: RouteUnicast, Scope: 253, Prefix: netip.MustParsePrefix("10.0.0.0/24"),
+					NextHops: []NextHop{{Iface: acc}, {Iface: core}},
+				},
+			},
+			neighbors: []Neighbor{neigh(core, "10.0.1.1", macA, NeighReachable)},
+			want: []Route{
+				rt(acc, "0.0.0.0/0", ""), rt(acc, "10.0.0.0/24", ""),
+				rt(core, "0.0.0.0/0", macA), rt(core, "10.0.0.0/24", ""),
+			},
+			multipath: []RouteKey{key(acc, "10.0.0.0/24"), key(core, "10.0.0.0/24")},
+			probe:     []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
 			name: "a multipath route with only on-link next hops is reported",
 			routes: []KernelRoute{{
 				Table: MainTable, Type: RouteUnicast, Scope: 253, Prefix: netip.MustParsePrefix("10.0.0.0/24"),
 				NextHops: []NextHop{{Iface: acc}, {Iface: core}},
 			}},
-			want:      defaults(),
+			want:      append(defaults(), rt(acc, "10.0.0.0/24", ""), rt(core, "10.0.0.0/24", "")),
 			multipath: []RouteKey{key(acc, "10.0.0.0/24"), key(core, "10.0.0.0/24")},
 		},
 		{
@@ -402,7 +452,8 @@ func TestDesireCapsNeighborsPerNetwork(t *testing.T) {
 
 	d := Desire(ifaces, []KernelRoute{onLink("10.1.0.0/16", acc)}, neighbors)
 
-	if got := len(d.Routes) - 2; got != MaxNeighborsPerNetwork {
+	// Beyond the defaults, the network itself is on the drop gate.
+	if got := len(d.Routes) - 3; got != MaxNeighborsPerNetwork {
 		t.Fatalf("got %d neighbor routes, want %d", got, MaxNeighborsPerNetwork)
 	}
 

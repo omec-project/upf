@@ -216,9 +216,20 @@ The rules, written down once:
   covers the address (say `10.0.0.128/25 via 10.0.0.1` inside
   `10.0.0.0/24`), and a `/32` to the neighbor would send its traffic around
   that gateway. A host-scoped route chosen this way doesn't count as the
-  attached network. When an on-link `/32` comes first, the neighbor's route
-  replaces the tied gateway route for that key. The kernel adapter must
-  list routes in the kernel's order for these ties to be decided right.
+  attached network. The kernel adapter must list routes in the kernel's
+  order for these ties to be decided right.
+- **The attached network itself** maps to the drop gate, on each interface
+  the kernel reaches it directly, whenever the kernel uses that route for
+  the prefix; the neighbors' `/32`s are more specific and take precedence.
+  The kernel drops traffic to an address on the network while it resolves
+  it, so an address with no `/32` (not resolved yet, failed, or past the
+  512 limit) is dropped rather than sent by a less specific route, usually
+  the default via a router. This is the rule for unresolved next hops
+  (below), applied to the neighbors of an attached network, and it differs
+  from the Python, which programs no route for the network. A tied gateway
+  route that comes after the attached network is not programmed; for an
+  on-link `/32`, the neighbor's route replaces the drop entry once it
+  resolves.
 - **The default route:** desired state always holds `0.0.0.0/0` on every
   watched interface, and the controller sets it but never deletes it. Via a
   gateway with a usable MAC, it maps to that gateway. With no kernel default

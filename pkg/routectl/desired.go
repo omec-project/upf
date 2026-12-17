@@ -56,7 +56,9 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 
 	b := builder{neighs: neighs, probe: map[NextHop]bool{}}
 	chosen := chooseRoutes(watched, main)
-	attached := map[RouteKey]bool{}
+	// attached maps each attached network the kernel uses for its prefix
+	// to that kernel route.
+	attached := map[RouteKey]*KernelRoute{}
 
 	for _, iface := range ifaces {
 		key := RouteKey{Iface: iface, Prefix: defaultRoute}
@@ -66,11 +68,12 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 	}
 
 	for key, c := range chosen {
-		// An attached network tied with a gateway route is still recorded:
-		// which of them the kernel uses for an address is decided per
-		// neighbor, by the kernel's order (addAttachedHosts).
+		// Of routes tied on the prefix, the kernel uses the first; an
+		// attached network that comes after a gateway route is not used.
 		if c.onLink && key.Prefix.Bits() > 0 {
-			attached[key] = true
+			if r := kernelRouteFor(main, key.Prefix); r != nil && r.Type == RouteUnicast && reachesOnLink(r, key.Iface) {
+				attached[key] = r
+			}
 		}
 	}
 
@@ -80,6 +83,18 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 		if hosts[key] {
 			// An on-link /32 that the kernel uses ahead of a tied gateway
 			// route: the neighbor's own route is the one for this key.
+			continue
+		}
+
+		if r := attached[key]; r != nil {
+			// The kernel reaches the network directly and drops traffic to
+			// an address while resolving it, so the network maps to the
+			// drop gate; its neighbors' /32s take precedence.
+			b.routes = append(b.routes, Route{RouteKey: key})
+			if len(r.NextHops) > 1 {
+				b.multipath = append(b.multipath, key)
+			}
+
 			continue
 		}
 
@@ -223,21 +238,19 @@ func (b *builder) addGatewayRoute(key RouteKey, c *choice) {
 // to itself, and probes the network's other neighbors, if the network is the
 // route the kernel would use for the neighbor's address. It returns the keys
 // of the routes it added.
-func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRoute) map[RouteKey]bool {
+func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []KernelRoute) map[RouteKey]bool {
 	hosts := map[RouteKey][]Neighbor{}
-	winners := map[RouteKey]*KernelRoute{}
 	added := map[RouteKey]bool{}
 
 	for _, n := range b.neighs {
-		r := kernelRouteFor(main, n.Addr)
-		if r == nil || r.Type != RouteUnicast {
+		r := kernelRouteFor(main, netip.PrefixFrom(n.Addr, 32))
+		if r == nil {
 			continue
 		}
 
 		network := RouteKey{Iface: n.Iface, Prefix: r.Prefix}
-		if attached[network] && reachesOnLink(r, n.Iface) {
+		if attached[network] == r {
 			hosts[network] = append(hosts[network], n)
-			winners[network] = r
 		}
 	}
 
@@ -258,7 +271,7 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 
 				// An on-link /32 stands in for the network's own route, so it
 				// carries the marker of the kernel route it came from.
-				if key == network && len(winners[network].NextHops) > 1 {
+				if key == network && len(attached[network].NextHops) > 1 {
 					b.multipath = append(b.multipath, key)
 				}
 				b.needs(hop, n, true)
@@ -274,15 +287,15 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 	return added
 }
 
-// kernelRouteFor returns the route the kernel would use for addr: the most
-// specific main-table route containing it, the lowest metric among those,
-// and the first in the kernel's order among routes still tied.
-func kernelRouteFor(main []KernelRoute, addr netip.Addr) *KernelRoute {
+// kernelRouteFor returns the route the kernel would use for the addresses
+// in p: the most specific main-table route that covers p, the lowest metric
+// among those, and the first in the kernel's order among routes still tied.
+func kernelRouteFor(main []KernelRoute, p netip.Prefix) *KernelRoute {
 	var best *KernelRoute
 
 	for i := range main {
 		r := &main[i]
-		if !r.Prefix.Contains(addr) {
+		if r.Prefix.Bits() > p.Bits() || !r.Prefix.Contains(p.Addr()) {
 			continue
 		}
 
