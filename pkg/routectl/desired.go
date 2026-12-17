@@ -23,7 +23,8 @@ type Desired struct {
 	// interfaces, sorted by RouteKey.
 	Routes []Route
 	// Unresolved lists the routes on the drop gate because none of their
-	// gateways has a usable MAC yet.
+	// next hops has a usable MAC yet: a gateway, or a neighbor on an
+	// attached network that the kernel lists as unresolved.
 	Unresolved []RouteKey
 	// Multipath lists the routes the kernel spreads over several next hops,
 	// of which only one is programmed on each interface.
@@ -83,18 +84,6 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 		if hosts[key] {
 			// An on-link /32 that the kernel uses ahead of a tied gateway
 			// route: the neighbor's own route is the one for this key.
-			continue
-		}
-
-		if r := attached[key]; r != nil {
-			// The kernel reaches the network directly and drops traffic to
-			// an address while resolving it, so the network maps to the
-			// drop gate; its neighbors' /32s take precedence.
-			b.routes = append(b.routes, Route{RouteKey: key})
-			if len(r.NextHops) > 1 {
-				b.multipath = append(b.multipath, key)
-			}
-
 			continue
 		}
 
@@ -234,10 +223,11 @@ func (b *builder) addGatewayRoute(key RouteKey, c *choice) {
 	b.routes = append(b.routes, route)
 }
 
-// addAttachedHosts gives each usable neighbor on an attached network a route
-// to itself, and probes the network's other neighbors, if the network is the
-// route the kernel would use for the neighbor's address. It returns the keys
-// of the routes it added.
+// addAttachedHosts gives each neighbor on an attached network a route to
+// itself, if the network is the route the kernel would use for the
+// neighbor's address: to its MAC if usable, otherwise to the drop gate while
+// the kernel resolves it, probing it so a host that comes back is noticed.
+// It returns the keys of the routes it added.
 func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []KernelRoute) map[RouteKey]bool {
 	hosts := map[RouteKey][]Neighbor{}
 	added := map[RouteKey]bool{}
@@ -257,29 +247,36 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []Ke
 	for network, ns := range hosts {
 		slices.SortFunc(ns, func(a, b Neighbor) int { return a.Addr.Compare(b.Addr) })
 
-		var routes, probes int
+		var routes, unresolved int
 
 		for _, n := range ns {
 			hop := NextHop{Iface: n.Iface, Gateway: n.Addr}
+			key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
 
 			switch {
 			case n.usable() && routes < MaxNeighborsPerNetwork:
 				routes++
-				key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
 				b.routes = append(b.routes, Route{RouteKey: key, MAC: n.MAC})
-				added[key] = true
+			case !n.usable() && n.State&uncheckedStates == 0 && unresolved < MaxNeighborsPerNetwork:
+				// The kernel drops traffic to a host it is resolving, or
+				// that failed, rather than sending it by another route. An
+				// address it has never resolved has no entry and takes the
+				// next route the datapath holds, usually the default, whose
+				// reply path lets the kernel learn it.
+				unresolved++
+				b.routes = append(b.routes, Route{RouteKey: key})
+				b.unresolved = append(b.unresolved, key)
+			default:
+				continue
+			}
 
-				// An on-link /32 stands in for the network's own route, so it
-				// carries the marker of the kernel route it came from.
-				if key == network && len(attached[network].NextHops) > 1 {
-					b.multipath = append(b.multipath, key)
-				}
-				b.needs(hop, n, true)
-			case !n.usable() && n.State&uncheckedStates == 0 && probes < MaxNeighborsPerNetwork:
-				// A host that failed may come back without sending the
-				// kernel anything; probing it is what notices.
-				probes++
-				b.needs(hop, n, true)
+			added[key] = true
+			b.needs(hop, n, true)
+
+			// An on-link /32 stands in for the network's own route, so it
+			// carries the marker of the kernel route it came from.
+			if key == network && len(attached[network].NextHops) > 1 {
+				b.multipath = append(b.multipath, key)
 			}
 		}
 	}

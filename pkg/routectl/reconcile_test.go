@@ -6,6 +6,7 @@ package routectl
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -105,6 +106,41 @@ func TestReconcileTiedHostRouteConverges(t *testing.T) {
 	if report := reconcile(t, r); report.Changed() {
 		t.Errorf("second reconcile changed %v %v; want nothing", report.Set, report.Remove)
 	}
+}
+
+// A host on an attached network that fails goes to the drop gate and is
+// probed; when the kernel resolves it again, its route follows.
+func TestReconcileFailedHostComesBack(t *testing.T) {
+	k := &FakeKernel{
+		Routes: []KernelRoute{
+			via("0.0.0.0/0", core, "10.0.1.1"),
+			onLink("10.0.1.0/24", core),
+		},
+		Neighbors: []Neighbor{
+			neigh(core, "10.0.1.1", macA, NeighReachable),
+			neigh(core, "10.0.1.20", "", NeighFailed),
+		},
+	}
+	d := NewFakeDatapath()
+	r, c := newReconciler(k, d)
+
+	report := reconcile(t, r)
+	checkKeys(t, "unresolved", report.Desired.Unresolved, []RouteKey{key(core, "10.0.1.20/32")})
+	checkRoutes(t, "datapath while failed", datapathRoutes(t, d), sortedRoutes(
+		rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA),
+		rt(core, "10.0.1.1/32", macA), rt(core, "10.0.1.20/32", "")))
+
+	if !slices.Contains(k.Probes, hop(core, "10.0.1.20")) {
+		t.Errorf("probes %v; want the failed host probed", k.Probes)
+	}
+
+	k.Neighbors[1] = neigh(core, "10.0.1.20", macB, NeighReachable)
+	c.t = c.t.Add(DefaultProbeInterval)
+
+	reconcile(t, r)
+	checkRoutes(t, "datapath once resolved", datapathRoutes(t, d), sortedRoutes(
+		rt(acc, "0.0.0.0/0", ""), rt(core, "0.0.0.0/0", macA),
+		rt(core, "10.0.1.1/32", macA), rt(core, "10.0.1.20/32", macB)))
 }
 
 // checkEmptyApply checks that the last Apply had nothing to set or remove:
