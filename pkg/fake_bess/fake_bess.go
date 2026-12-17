@@ -34,16 +34,16 @@ func (b *FakeBESS) Run(address string) error {
 		return err
 	}
 
+	return b.Serve(listener)
+}
+
+// Serve runs the BESS gRPC server on listener. Blocking until Stop is called.
+func (b *FakeBESS) Serve(listener net.Listener) error {
 	b.grpcServer = grpc.NewServer()
 	bess_pb.RegisterBESSControlServer(b.grpcServer, b.service)
 
 	// Blocking
-	err = b.grpcServer.Serve(listener)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return b.grpcServer.Serve(listener)
 }
 
 // Stop the BESS gRPC server.

@@ -90,7 +90,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (*Report, error) {
 // NeedsRetry reports whether some of the difference may not have been
 // applied, so the caller should reconcile again soon.
 func (r *Report) NeedsRetry() bool {
-	return len(r.Result.Failed) > 0
+	return len(r.Result.Failed) > 0 || len(r.Result.Errors) > 0
 }
 
 // probe probes every next hop the desired routes need that was not probed in

@@ -40,9 +40,9 @@ BESS does not. Route control copies one into the other.
 
 `route_control.py` adds the per-next-hop part:
 
-- one `Update` module per next hop, `<if>DstMAC<MAC>`, that sets the
+- one `Update` module per next hop, `<if>RoutesDstMAC<MAC>`, that sets the
   destination MAC;
-- the links `<if>Routes:<gate> -> <if>DstMAC<MAC> -> <if>Merge`;
+- the links `<if>Routes:<gate> -> <if>RoutesDstMAC<MAC> -> <if>Merge`;
 - one `IPLookup` entry per route, mapping the prefix to the next hop's gate.
 
 A route on an attached network (no gateway) is carried as one host route per
@@ -377,14 +377,14 @@ controller, and the controller can be tested against a fake.
 
 ### 4. The BESS adapter
 
-- **Naming in one place.** `<if>Routes`, `<if>DstMAC<12 hex digits>` and
+- **Naming in one place.** `<if>Routes`, `<if>RoutesDstMAC<12 hex digits>` and
   `<if>Merge`, unchanged from today, built by one function each. A module is
   destroyed under the name it was created with.
 - **Reading.** `Read` makes three calls per interface: `dump` on
   `<if>Routes`; `GetModuleInfo` on `<if>Routes`, whose output gates say
   which gate leads to which `DstMAC` module; and `GetModuleInfo` on
   `<if>Merge`, whose input gate lists every module connected to it. One
-  `ListModules` call lists every `<if>DstMAC<MAC>` module, so a module
+  `ListModules` call lists every `<if>RoutesDstMAC<MAC>` module, so a module
   connected to nothing, such as one whose creation succeeded and whose
   connections failed, is still found and can be removed. A route maps to a
   next hop's MAC only if the whole path is right: its gate leads to a
@@ -477,8 +477,12 @@ controller, and the controller can be tested against a fake.
 - **No full resync.** Recovery after a restart or reconnect is an ordinary
   reconcile: only the differences are applied, in one `apply` call. The table
   is never cleared to be rebuilt.
-- **Connection.** One gRPC client. A move of the channel out of READY and back
-  is treated as a possible `bessd` restart: wait until `<if>Routes` exists
+- **Connection.** One gRPC client. A gRPC channel that loses its connection
+  goes to IDLE and connects again only on the next call, so the client asks
+  it to connect whenever it is IDLE, and idle mode is off; otherwise a
+  channel that waits for a reconnect to send its next call never comes
+  back. A move of the channel out of READY and back is treated as a
+  possible `bessd` restart: wait until `<if>Routes` exists
   again ("module not found" is normal while the pod's `postStart` script
   rebuilds the pipeline), then reconcile. The `SIGHUP` that `up4.bess` sends
   after a reload finds the Python controller by its process name, so it will

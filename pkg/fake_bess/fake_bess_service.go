@@ -170,6 +170,12 @@ type fakeBessService struct {
 	refusePdrAdd map[uint32]bool
 	// pdrAdds is every PDR add the pdrLookup module took, in order.
 	pdrAdds []FakePdr
+
+	// graph holds the modules made with CreateModule (graph.go), calls every
+	// RPC sent to them, and faults the failures still to inject.
+	graph  map[string]*graphModule
+	calls  []Call
+	faults []Fault
 }
 
 const (
@@ -183,6 +189,7 @@ func newFakeBESSService() *fakeBessService {
 	return &fakeBessService{
 		modules:      make(map[string]module),
 		refusePdrAdd: make(map[uint32]bool),
+		graph:        make(map[string]*graphModule),
 	}
 }
 
@@ -280,6 +287,10 @@ func (b *fakeBessService) GetPortStats(ctx context.Context, request *bess_pb.Get
 func (b *fakeBessService) ModuleCommand(ctx context.Context, request *bess_pb.CommandRequest) (*bess_pb.CommandResponse, error) {
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
+
+	if m, ok := b.graph[request.Name]; ok {
+		return b.graphCommand(m, request)
+	}
 
 	pdr, isPdrAdd := pdrAdd(request)
 

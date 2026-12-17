@@ -75,6 +75,9 @@ type Datapath interface {
 type Result struct {
 	// Failed lists the routes whose set or remove did not take effect.
 	Failed []RouteError
+	// Errors lists the failures not tied to one route, such as a module
+	// no route uses that could not be removed.
+	Errors []error
 }
 
 // A RouteError is a route that could not be set or removed.
