@@ -292,6 +292,10 @@ func (b *fakeBessService) ModuleCommand(ctx context.Context, request *bess_pb.Co
 		return b.graphCommand(m, request)
 	}
 
+	if !isSessionModule(request.Name) {
+		return b.missingModuleCommand(request)
+	}
+
 	pdr, isPdrAdd := pdrAdd(request)
 
 	// A refusal comes back the way the real modules give one: over a healthy RPC, in

@@ -201,6 +201,17 @@ func TestGraphIPLookup(t *testing.T) {
 	if r := command(t, s, "nosuch", &bess_pb.EmptyArg{}); code(r.Error) != errnoNotSupported {
 		t.Errorf("unknown command: %v", r.Error)
 	}
+
+	// A command to a missing module that isn't a session module is ENOENT.
+	data, err := anypb.New(&bess_pb.EmptyArg{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := s.ModuleCommand(context.Background(), &bess_pb.CommandRequest{Name: "n9Routes", Cmd: "dump", Arg: data})
+	if err != nil || code(resp.Error) != errnoNoEntry {
+		t.Errorf("command to a missing module: %v %v", err, resp.GetError())
+	}
 }
 
 func TestGraphFaults(t *testing.T) {

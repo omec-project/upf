@@ -446,6 +446,31 @@ func (b *fakeBessService) ResumeAll(_ context.Context, _ *bess_pb.EmptyRequest) 
 	return &bess_pb.EmptyResponse{}, nil
 }
 
+// isSessionModule reports whether name is one of the session modules, which
+// exist as soon as a command names them.
+func isSessionModule(name string) bool {
+	switch name {
+	case pdrLookupModuleName, farLookupModuleName, sessionQerModuleName, appQerModuleName, gtpuPathMonitoringModuleName:
+		return true
+	default:
+		return false
+	}
+}
+
+// missingModuleCommand answers a command to a module that doesn't exist, as
+// bessd does: ENOENT in the response. A route module is missing while the
+// pipeline is being rebuilt.
+func (b *fakeBessService) missingModuleCommand(req *bess_pb.CommandRequest) (*bess_pb.CommandResponse, error) {
+	berr, err := b.run(Call{Method: MethodModuleCommand, Module: req.Name, Cmd: req.Cmd}, func() *bess_pb.Error {
+		return bessError(errnoNoEntry, "No module '%s' found", req.Name)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &bess_pb.CommandResponse{Error: berr}, nil
+}
+
 // graphCommand runs a module command on a graph module.
 func (b *fakeBessService) graphCommand(m *graphModule, req *bess_pb.CommandRequest) (*bess_pb.CommandResponse, error) {
 	resp := &bess_pb.CommandResponse{}

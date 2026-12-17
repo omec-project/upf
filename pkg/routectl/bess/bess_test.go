@@ -425,6 +425,45 @@ func TestABrokenRoutesGateIsNotReused(t *testing.T) {
 	}
 }
 
+// A next-hop module whose only connection is the drop gate gets a gate of
+// its own: a route on the drop gate never reads as a next hop's.
+func TestNeverGivesANextHopTheDropGate(t *testing.T) {
+	b := newTestBESS(t)
+	b.create(t, dstMACModule(core, macA), macA)
+	b.connect(t, dstMACModule(core, macA), 0, mergeModule(core))
+	b.connect(t, routesModule(core), dropGate, dstMACModule(core, macA))
+
+	k := upfKernel()
+	b.reconcile(t, k)
+
+	if got := b.fake.RouteTable(routesModule(core))[pfx("0.0.0.0/0")]; got > lastNextHopGate {
+		t.Errorf("core default on gate %d; want a next-hop gate", got)
+	}
+
+	routes, _ := b.read(t)
+	checkRoutes(t, routes, upfRoutes()...)
+
+	if report := b.reconcile(t, k); report.Changed() {
+		t.Errorf("second reconcile changed %v %v", report.Set, report.Remove)
+	}
+}
+
+// While the pipeline is being rebuilt, its route module is missing: Read
+// fails with BESS's ENOENT, and the next reconcile tries again.
+func TestReadOfAMissingPipeline(t *testing.T) {
+	b := newTestBESS(t)
+
+	if _, _, err := b.a.Read(t.Context(), []string{"n9"}); errnoOf(err) != errnoNoEntry {
+		t.Errorf("Read of an interface with no pipeline: %v; want ENOENT", err)
+	}
+
+	b.fake.AddRoutePipeline("n9")
+
+	if _, _, err := b.a.Read(t.Context(), []string{"n9"}); err != nil {
+		t.Errorf("Read once the pipeline is built: %v", err)
+	}
+}
+
 func TestRemovesAnUnconnectedNextHop(t *testing.T) {
 	b := newTestBESS(t)
 	orphan := dstMACModule(core, macB)

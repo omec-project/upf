@@ -108,7 +108,9 @@ func (a *Adapter) readIface(ctx context.Context, iface string, modules []*pb.Lis
 		st.gates[g.Ogate] = g.Name
 		st.usedGates[g.Ogate] = true
 
-		if _, ok := st.nextHops[g.Name]; ok {
+		// Only a next-hop gate counts: a module behind the drop gate, or
+		// BESS's, gets a gate of its own.
+		if _, ok := st.nextHops[g.Name]; ok && g.Ogate <= lastNextHopGate {
 			if old, seen := st.gateOf[g.Name]; !seen || g.Ogate < old {
 				st.gateOf[g.Name] = g.Ogate
 			}
