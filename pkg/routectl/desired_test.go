@@ -489,6 +489,51 @@ func TestDesireCapsNeighborsPerNetwork(t *testing.T) {
 }
 
 // Access and core may be one interface; it gets one default route.
+// Failed neighbors never take a reachable one's place under the route limit,
+// and are probed up to their own limit.
+func TestDesireCapsPreferReachableNeighbors(t *testing.T) {
+	const failed, reachable = MaxNeighborsPerNetwork + 100, 10
+
+	var neighbors []Neighbor
+
+	// The failed hosts have the lower addresses.
+	for i := range failed + reachable {
+		addr := fmt.Sprintf("10.1.%d.%d", (i+1)/256, (i+1)%256)
+		if i < failed {
+			neighbors = append(neighbors, neigh(acc, addr, "", NeighFailed))
+		} else {
+			neighbors = append(neighbors, neigh(acc, addr, macA, NeighReachable))
+		}
+	}
+
+	d := Desire(ifaces, []KernelRoute{onLink("10.1.0.0/16", acc)}, neighbors)
+
+	var fwd, drop int
+
+	for _, r := range d.Routes {
+		switch {
+		case r.Prefix.Bits() != 32:
+		case r.MAC != nil:
+			fwd++
+		default:
+			drop++
+		}
+	}
+
+	if fwd != reachable || drop != MaxNeighborsPerNetwork-reachable {
+		t.Errorf("got %d forwarding and %d drop routes; want %d and %d",
+			fwd, drop, reachable, MaxNeighborsPerNetwork-reachable)
+	}
+
+	if got, want := len(d.Unresolved), MaxNeighborsPerNetwork-reachable; got != want {
+		t.Errorf("got %d unresolved; want %d", got, want)
+	}
+
+	if got, want := len(d.Probe), MaxNeighborsPerNetwork+reachable; got != want {
+		t.Errorf("got %d probes; want %d (failed up to the limit, and every reachable host)", got, want)
+	}
+}
+
 func TestDesireSharedInterface(t *testing.T) {
 	d := Desire([]string{"eth1", "eth1"}, nil, nil)
 	checkRoutes(t, "routes", d.Routes, []Route{rt("eth1", "0.0.0.0/0", "")})

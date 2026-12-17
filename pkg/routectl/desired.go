@@ -10,7 +10,10 @@ import (
 )
 
 // MaxNeighborsPerNetwork caps how many neighbors on one attached network get
-// a route of their own, and how many of its unresolved neighbors are probed.
+// a route of their own, reachable ones first, and separately how many of its
+// unresolved neighbors are probed. The route limit is shared because each
+// /24 holding a /32 takes one of the 512 groups a BESS route table has for
+// prefixes longer than /24 (MAX_ROUTE_TBL8S in conf/parser.py).
 const MaxNeighborsPerNetwork = 512
 
 // defaultRoute is the prefix of the default route, which every watched
@@ -257,25 +260,46 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []Ke
 	}
 
 	for network, ns := range hosts {
-		slices.SortFunc(ns, func(a, b Neighbor) int { return a.Addr.Compare(b.Addr) })
+		// Reachable hosts first, so failed ones never take their routes.
+		slices.SortFunc(ns, func(a, b Neighbor) int {
+			return cmp.Or(-compareBool(a.usable(), b.usable()), a.Addr.Compare(b.Addr))
+		})
 
-		var routes, unresolved int
+		var routes, probes int
 
 		for _, n := range ns {
 			hop := NextHop{Iface: n.Iface, Gateway: n.Addr}
 			key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
 
 			switch {
-			case n.usable() && routes < MaxNeighborsPerNetwork:
+			case n.usable():
+				if routes == MaxNeighborsPerNetwork {
+					continue
+				}
+
 				routes++
 				b.routes = append(b.routes, Route{RouteKey: key, MAC: n.MAC})
-			case !n.usable() && n.State&uncheckedStates == 0 && unresolved < MaxNeighborsPerNetwork:
+				b.needs(hop, n, true)
+			case n.State&uncheckedStates == 0:
+				// A host that failed may come back without sending the
+				// kernel anything; probing it is what notices.
+				if probes == MaxNeighborsPerNetwork {
+					continue
+				}
+
+				probes++
+				b.needs(hop, n, true)
+
+				if routes == MaxNeighborsPerNetwork {
+					continue
+				}
+
 				// The kernel drops traffic to a host it is resolving, or
 				// that failed, rather than sending it by another route. An
 				// address it has never resolved has no entry and takes the
 				// next route the datapath holds, usually the default, whose
 				// reply path lets the kernel learn it.
-				unresolved++
+				routes++
 				b.routes = append(b.routes, Route{RouteKey: key})
 				b.unresolved = append(b.unresolved, key)
 			default:
@@ -283,7 +307,6 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []Ke
 			}
 
 			added[key] = true
-			b.needs(hop, n, true)
 
 			// An on-link /32 stands in for the network's own route, so it
 			// carries the marker of the kernel route it came from.
@@ -374,6 +397,17 @@ func compareKeys(a, b RouteKey) int {
 		a.Prefix.Addr().Compare(b.Prefix.Addr()),
 		cmp.Compare(a.Prefix.Bits(), b.Prefix.Bits()),
 	)
+}
+
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
 }
 
 func compareHops(a, b NextHop) int {

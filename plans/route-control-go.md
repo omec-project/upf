@@ -219,9 +219,13 @@ The rules, written down once:
   attached network. The kernel adapter must list routes in the kernel's
   order for these ties to be decided right.
 - **Unresolved neighbors on an attached network** each get a `/32` on the
-  drop gate, under the same check, up to 512 per network: a neighbor the
-  kernel lists without a usable MAC (resolving, or FAILED) and in a state it
-  checks. The kernel drops traffic to such a host while it tries to resolve
+  drop gate, under the same check: a neighbor the kernel lists without a
+  usable MAC (resolving, or FAILED) and in a state it checks. Reachable and
+  unresolved neighbors share the limit of 512 routes per network, reachable
+  ones first, because each `/24` holding a `/32` takes one of the 512 groups
+  a BESS route table has for prefixes longer than `/24`
+  (`MAX_ROUTE_TBL8S`); unresolved neighbors past the limit are still
+  probed, up to 512. The kernel drops traffic to such a host while it tries to resolve
   it, and the controller probes it (section 5), so a host that comes back
   gets its MAC on the next reconcile. This is the rule for unresolved next
   hops (below), applied to an attached network's neighbors. The network
@@ -234,13 +238,17 @@ The rules, written down once:
   still programmed for that fallback.
 - **Hosts the kernel has not seen yet:** an attached `/32` names its one
   host, so the controller probes it even with no neighbor entry. A wider
-  network's unseen hosts can't be listed, so the kernel learns each one
-  when it sends to the UPF host: its ARP request for the UPF's address
-  creates the entry. A gNB on an attached access network does that with its
-  first uplink packet; a data network host does it when it replies through
-  the router, as above. On an interface with no default route, often
-  access, an unseen host is unreachable until it sends first. Validation
-  checks this from a cold neighbor table (Testing).
+  network's unseen hosts can't be listed. The kernel learns one when the
+  host sends an ARP request for the UPF's address, which creates the entry,
+  but sending traffic doesn't guarantee that request: a host that already
+  has the UPF's MAC sends none, and a core host may reply through another
+  router. A gNB on an attached access network that has not resolved the UPF
+  sends one before its first uplink packet; a data network host sends one
+  when it replies through the UPF and lacks its MAC. Otherwise an unseen
+  host takes the fallback route above, or, on an interface with no default
+  route (often access), stays unreachable until the kernel learns it some
+  other way. Validation checks both cases from a cold neighbor table
+  (Testing).
 - **The default route:** desired state always holds `0.0.0.0/0` on every
   watched interface, and the controller sets it but never deletes it. Via a
   gateway with a usable MAC, it maps to that gateway. With no kernel default
@@ -731,10 +739,12 @@ IPv6 routes are out of scope, as they are today.
   intent), run against both implementations.
 - **Hardware:** before/after runs on an Aether OnRamp site with af_packet and
   the full pod (offered by bgrewell), and on the upf-testbed with DPDK. Each
-  includes a start from a cold neighbor table (`ip neigh flush` on both
-  interfaces): traffic to a host on an attached network, on access and on
-  core, must reach it once the host has sent to the UPF host, and its `/32`
-  must follow.
+  includes a cold neighbor table, for a host on an attached network on
+  access and on core. First, flush the UPF's entry for the host and the
+  host's entry for the UPF: check that the host's ARP request reaches the
+  UPF, that the kernel learns the host, and that its `/32` follows. Then
+  flush only the UPF's entry, so the host sends no request, and record
+  what traffic to the host does and how long until its `/32` appears.
 
 ## Delivery sequence
 
