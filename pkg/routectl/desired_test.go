@@ -320,6 +320,24 @@ func TestDesire(t *testing.T) {
 			probe: []NextHop{hop(acc, "10.0.0.5")},
 		},
 		{
+			name: "an on-link multipath /32 that wins is reported",
+			routes: []KernelRoute{
+				{
+					Table: MainTable, Type: RouteUnicast, Scope: 253,
+					Prefix:   netip.MustParsePrefix("10.0.0.5/32"),
+					NextHops: []NextHop{{Iface: acc}, {Iface: core}},
+				},
+				via("10.0.0.5/32", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", macB, NeighReachable),
+			},
+			want:      append(defaults(), rt(acc, "10.0.0.5/32", macB)),
+			multipath: []RouteKey{key(acc, "10.0.0.5/32"), key(core, "10.0.0.5/32")},
+			probe:     []NextHop{hop(acc, "10.0.0.5")},
+		},
+		{
 			name: "a gateway route first among tied /32 routes wins over the neighbor",
 			routes: []KernelRoute{
 				via("10.0.0.5/32", acc, "10.0.0.1"),

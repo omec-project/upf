@@ -225,6 +225,7 @@ func (b *builder) addGatewayRoute(key RouteKey, c *choice) {
 // of the routes it added.
 func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRoute) map[RouteKey]bool {
 	hosts := map[RouteKey][]Neighbor{}
+	winners := map[RouteKey]*KernelRoute{}
 	added := map[RouteKey]bool{}
 
 	for _, n := range b.neighs {
@@ -236,10 +237,11 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 		network := RouteKey{Iface: n.Iface, Prefix: r.Prefix}
 		if attached[network] && reachesOnLink(r, n.Iface) {
 			hosts[network] = append(hosts[network], n)
+			winners[network] = r
 		}
 	}
 
-	for _, ns := range hosts {
+	for network, ns := range hosts {
 		slices.SortFunc(ns, func(a, b Neighbor) int { return a.Addr.Compare(b.Addr) })
 
 		var routes, probes int
@@ -253,6 +255,12 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 				key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
 				b.routes = append(b.routes, Route{RouteKey: key, MAC: n.MAC})
 				added[key] = true
+
+				// An on-link /32 stands in for the network's own route, so it
+				// carries the marker of the kernel route it came from.
+				if key == network && len(winners[network].NextHops) > 1 {
+					b.multipath = append(b.multipath, key)
+				}
 				b.needs(hop, n, true)
 			case !n.usable() && n.State&uncheckedStates == 0 && probes < MaxNeighborsPerNetwork:
 				// A host that failed may come back without sending the
