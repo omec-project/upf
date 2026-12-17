@@ -262,6 +262,59 @@ func TestDesire(t *testing.T) {
 			probe: []NextHop{hop(acc, "10.0.0.5"), hop(core, "10.0.1.1")},
 		},
 		{
+			// Linux uses the first of two routes tied on prefix and metric,
+			// even on one interface.
+			name: "an attached network first among tied routes on one interface gets /32s",
+			routes: []KernelRoute{
+				onLink("10.0.0.0/24", acc),
+				via("10.0.0.0/24", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", macB, NeighReachable),
+			},
+			want: append(defaults(),
+				rt(acc, "10.0.0.0/24", macA), rt(acc, "10.0.0.1/32", macA), rt(acc, "10.0.0.5/32", macB)),
+			probe: []NextHop{hop(acc, "10.0.0.1"), hop(acc, "10.0.0.5")},
+		},
+		{
+			name: "a gateway route first among tied routes on one interface: no /32s",
+			routes: []KernelRoute{
+				via("10.0.0.0/24", acc, "10.0.0.1"),
+				onLink("10.0.0.0/24", acc),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", macB, NeighReachable),
+			},
+			want:  append(defaults(), rt(acc, "10.0.0.0/24", macA)),
+			probe: []NextHop{hop(acc, "10.0.0.1")},
+		},
+		{
+			name: "a multipath route with only on-link next hops is reported",
+			routes: []KernelRoute{{
+				Table: MainTable, Type: RouteUnicast, Scope: 253, Prefix: netip.MustParsePrefix("10.0.0.0/24"),
+				NextHops: []NextHop{{Iface: acc}, {Iface: core}},
+			}},
+			want:      defaults(),
+			multipath: []RouteKey{key(acc, "10.0.0.0/24"), key(core, "10.0.0.0/24")},
+		},
+		{
+			// The datapath matches destinations only, so it follows the
+			// route that applies to every packet.
+			name: "a route limited to one TOS value is ignored",
+			routes: []KernelRoute{
+				metric(via("10.7.0.0/16", core, "10.0.1.1"), 200),
+				func() KernelRoute { r := metric(via("10.7.0.0/16", core, "10.0.1.2"), 100); r.TOS = 0x10; return r }(),
+			},
+			neighbors: []Neighbor{
+				neigh(core, "10.0.1.1", macA, NeighReachable),
+				neigh(core, "10.0.1.2", macB, NeighReachable),
+			},
+			want:  append(defaults(), rt(core, "10.7.0.0/16", macA)),
+			probe: []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
 			name:   "a default route with no gateway goes to the drop gate",
 			routes: []KernelRoute{onLink("0.0.0.0/0", core)},
 			want:   defaults(),
@@ -299,4 +352,26 @@ func TestDesireCapsNeighborsPerNetwork(t *testing.T) {
 			t.Errorf("kept %v, the highest address", r)
 		}
 	}
+}
+
+// Access and core may be one interface; it gets one default route.
+func TestDesireSharedInterface(t *testing.T) {
+	d := Desire([]string{"eth1", "eth1"}, nil, nil)
+	checkRoutes(t, "routes", d.Routes, []Route{rt("eth1", "0.0.0.0/0", "")})
+}
+
+// Entries the kernel never checks don't use up a network's probes, so a
+// failed host after many of them is still probed.
+func TestDesireProbeBudgetSkipsUncheckedEntries(t *testing.T) {
+	var neighbors []Neighbor
+
+	for i := range MaxNeighborsPerNetwork {
+		addr := fmt.Sprintf("10.1.%d.%d", (i+1)/256, (i+1)%256)
+		neighbors = append(neighbors, neigh(acc, addr, "00:00:00:00:00:00", NeighNoARP))
+	}
+
+	neighbors = append(neighbors, neigh(acc, "10.1.200.1", macA, NeighFailed))
+
+	d := Desire(ifaces, []KernelRoute{onLink("10.1.0.0/16", acc)}, neighbors)
+	checkHops(t, "probe", d.Probe, []NextHop{hop(acc, "10.1.200.1")})
 }

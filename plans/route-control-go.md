@@ -187,9 +187,12 @@ reports an error or overflow, it is reopened and a reconcile is scheduled.
 The rules, written down once:
 
 - **Interfaces:** `access.ifname` and `core.ifname` from `upf.jsonc`.
-- **Routes:** IPv4, the main table (254) only, type unicast, output interface
-  in the watched set. A route in any other table is ignored; this is what
-  fixes "a default route in another table deletes the main default".
+- **Routes:** IPv4, the main table (254) only, type unicast, output
+  interface in the watched set. A route in any other table is ignored; this
+  is what fixes "a default route in another table deletes the main default".
+  So is a route limited to one TOS value: the datapath matches the
+  destination alone, so it follows the kernel's route for every other TOS
+  value.
 - **Routes with a gateway:** the prefix maps to the gateway on that
   interface. A gateway the datapath can't resolve, such as an IPv6 one,
   still counts as the kernel's choice: the route goes to the drop gate, and a

@@ -37,7 +37,10 @@ type Desired struct {
 // call for on ifaces. It is a pure function of its arguments; the rules are
 // in section 1 of plans/route-control-go.md.
 func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired {
+	// Access and core may share one interface; each interface counts once.
+	ifaces = slices.Compact(slices.Sorted(slices.Values(ifaces)))
 	watched := make(map[string]bool, len(ifaces))
+
 	for _, iface := range ifaces {
 		watched[iface] = true
 	}
@@ -63,12 +66,21 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 	}
 
 	for key, c := range chosen {
+		// An attached network tied with a gateway route is still recorded:
+		// which of them the kernel uses for an address is decided per
+		// neighbor, by the kernel's order (addAttachedHosts).
+		if c.onLink && key.Prefix.Bits() > 0 {
+			attached[key] = true
+		}
+
 		switch {
 		case len(c.gateways) > 0:
 			b.addGatewayRoute(key, c)
-		case key.Prefix.Bits() > 0 && c.scope != ScopeHost:
-			attached[key] = true
-		case key.Prefix == defaultRoute:
+		case c.multipath:
+			b.multipath = append(b.multipath, key)
+		}
+
+		if len(c.gateways) == 0 && key.Prefix == defaultRoute {
 			// A default route with no gateway can't be followed: the
 			// datapath has no MAC for "any address on this link".
 			b.routes = append(b.routes, Route{RouteKey: key})
@@ -80,13 +92,17 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 	return b.result()
 }
 
-// mainRoutes returns the IPv4 routes in the main table, in the kernel's
-// order, with their prefixes masked. A route in any other table is ignored.
+// mainRoutes returns the IPv4 routes in the main table that apply to every
+// packet, in the kernel's order, with their prefixes masked. A route in any
+// other table is ignored.
 func mainRoutes(routes []KernelRoute) []KernelRoute {
 	var main []KernelRoute
 
 	for _, r := range routes {
-		if r.Table != MainTable || !r.Prefix.IsValid() || !r.Prefix.Addr().Is4() {
+		// A route for one TOS value applies to only some packets, and the
+		// datapath matches the destination alone, so it is left out; the
+		// kernel's route for every other TOS value is followed.
+		if r.Table != MainTable || r.TOS != 0 || !r.Prefix.IsValid() || !r.Prefix.Addr().Is4() {
 			continue
 		}
 
@@ -102,7 +118,9 @@ func mainRoutes(routes []KernelRoute) []KernelRoute {
 type choice struct {
 	metric   int
 	gateways []netip.Addr
-	scope    int
+	// onLink is set when a chosen route reaches the network directly on
+	// this interface, with a scope other than host.
+	onLink bool
 	// multipath is set when a chosen route has several next hops, even if
 	// only one of them is on this interface.
 	multipath bool
@@ -128,7 +146,7 @@ func chooseRoutes(watched map[string]bool, main []KernelRoute) map[RouteKey]*cho
 			c := chosen[key]
 
 			if c == nil || r.Metric < c.metric {
-				c = &choice{metric: r.Metric, scope: r.Scope}
+				c = &choice{metric: r.Metric}
 				chosen[key] = c
 			} else if r.Metric > c.metric {
 				continue
@@ -139,8 +157,11 @@ func chooseRoutes(watched map[string]bool, main []KernelRoute) map[RouteKey]*cho
 			// A gateway the datapath can't resolve, such as an IPv6 one,
 			// is kept: it is still the kernel's choice, and leaving it out
 			// would promote a route the kernel did not choose.
-			if hop.Gateway.IsValid() {
+			switch {
+			case hop.Gateway.IsValid():
 				c.gateways = append(c.gateways, hop.Gateway)
+			case r.Scope != ScopeHost:
+				c.onLink = true
 			}
 		}
 	}
@@ -219,12 +240,10 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 			switch {
 			case n.usable() && routes < MaxNeighborsPerNetwork:
 				routes++
-				b.routes = append(b.routes, Route{
-					Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32),
-					MAC: n.MAC,
-				})
+				key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
+				b.routes = append(b.routes, Route{RouteKey: key, MAC: n.MAC})
 				b.needs(hop, n, true)
-			case !n.usable() && probes < MaxNeighborsPerNetwork:
+			case !n.usable() && n.State&uncheckedStates == 0 && probes < MaxNeighborsPerNetwork:
 				// A host that failed may come back without sending the
 				// kernel anything; probing it is what notices.
 				probes++

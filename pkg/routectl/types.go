@@ -114,9 +114,12 @@ const (
 
 // A KernelRoute is a route from the kernel's routing table.
 type KernelRoute struct {
-	Table  int
-	Type   int
-	Scope  int
+	Table int
+	Type  int
+	Scope int
+	// TOS is the type-of-service value the route is limited to, or zero for
+	// a route that applies to every packet.
+	TOS    int
 	Prefix netip.Prefix
 	Metric int
 	// NextHops lists the route's paths: one for an ordinary route, several
