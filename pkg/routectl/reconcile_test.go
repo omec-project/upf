@@ -83,6 +83,30 @@ func TestReconcileConvergesInOne(t *testing.T) {
 	checkEmptyApply(t, d)
 }
 
+// An on-link /32 tied with a gateway route for the same key gives the
+// datapath one route, so the controller doesn't flip between two MACs.
+func TestReconcileTiedHostRouteConverges(t *testing.T) {
+	k := &FakeKernel{
+		Routes: []KernelRoute{
+			onLink("10.0.0.5/32", acc),
+			via("10.0.0.5/32", acc, "10.0.0.1"),
+		},
+		Neighbors: []Neighbor{
+			neigh(acc, "10.0.0.1", macA, NeighReachable),
+			neigh(acc, "10.0.0.5", macB, NeighReachable),
+		},
+	}
+	d := NewFakeDatapath()
+	r, _ := newReconciler(k, d)
+
+	reconcile(t, r)
+	checkRoutes(t, "datapath", datapathRoutes(t, d), sortedRoutes(append(defaults(), rt(acc, "10.0.0.5/32", macB))...))
+
+	if report := reconcile(t, r); report.Changed() {
+		t.Errorf("second reconcile changed %v %v; want nothing", report.Set, report.Remove)
+	}
+}
+
 // checkEmptyApply checks that the last Apply had nothing to set or remove:
 // it is still called, so the datapath can finish work its Read found.
 func checkEmptyApply(t *testing.T, d *FakeDatapath) {

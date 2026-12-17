@@ -215,7 +215,10 @@ The rules, written down once:
   order among routes still tied. Otherwise a more specific gateway route
   covers the address (say `10.0.0.128/25 via 10.0.0.1` inside
   `10.0.0.0/24`), and a `/32` to the neighbor would send its traffic around
-  that gateway.
+  that gateway. A host-scoped route chosen this way doesn't count as the
+  attached network. When an on-link `/32` comes first, the neighbor's route
+  replaces the tied gateway route for that key. The kernel adapter must
+  list routes in the kernel's order for these ties to be decided right.
 - **The default route:** desired state always holds `0.0.0.0/0` on every
   watched interface, and the controller sets it but never deletes it. Via a
   gateway with a usable MAC, it maps to that gateway. With no kernel default

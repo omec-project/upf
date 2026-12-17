@@ -72,6 +72,16 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 		if c.onLink && key.Prefix.Bits() > 0 {
 			attached[key] = true
 		}
+	}
+
+	hosts := b.addAttachedHosts(attached, main)
+
+	for key, c := range chosen {
+		if hosts[key] {
+			// An on-link /32 that the kernel uses ahead of a tied gateway
+			// route: the neighbor's own route is the one for this key.
+			continue
+		}
 
 		switch {
 		case len(c.gateways) > 0:
@@ -86,8 +96,6 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 			b.routes = append(b.routes, Route{RouteKey: key})
 		}
 	}
-
-	b.addAttachedHosts(attached, main)
 
 	return b.result()
 }
@@ -213,9 +221,11 @@ func (b *builder) addGatewayRoute(key RouteKey, c *choice) {
 
 // addAttachedHosts gives each usable neighbor on an attached network a route
 // to itself, and probes the network's other neighbors, if the network is the
-// route the kernel would use for the neighbor's address.
-func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRoute) {
+// route the kernel would use for the neighbor's address. It returns the keys
+// of the routes it added.
+func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRoute) map[RouteKey]bool {
 	hosts := map[RouteKey][]Neighbor{}
+	added := map[RouteKey]bool{}
 
 	for _, n := range b.neighs {
 		r := kernelRouteFor(main, n.Addr)
@@ -224,7 +234,7 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 		}
 
 		network := RouteKey{Iface: n.Iface, Prefix: r.Prefix}
-		if attached[network] && hasOnLinkHop(r, n.Iface) {
+		if attached[network] && reachesOnLink(r, n.Iface) {
 			hosts[network] = append(hosts[network], n)
 		}
 	}
@@ -242,6 +252,7 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 				routes++
 				key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
 				b.routes = append(b.routes, Route{RouteKey: key, MAC: n.MAC})
+				added[key] = true
 				b.needs(hop, n, true)
 			case !n.usable() && n.State&uncheckedStates == 0 && probes < MaxNeighborsPerNetwork:
 				// A host that failed may come back without sending the
@@ -251,6 +262,8 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRout
 			}
 		}
 	}
+
+	return added
 }
 
 // kernelRouteFor returns the route the kernel would use for addr: the most
@@ -274,8 +287,10 @@ func kernelRouteFor(main []KernelRoute, addr netip.Addr) *KernelRoute {
 	return best
 }
 
-func hasOnLinkHop(r *KernelRoute, iface string) bool {
-	return slices.ContainsFunc(r.NextHops, func(h NextHop) bool {
+// reachesOnLink reports whether r reaches its network directly on iface:
+// with a scope other than host and a next hop there without a gateway.
+func reachesOnLink(r *KernelRoute, iface string) bool {
+	return r.Scope != ScopeHost && slices.ContainsFunc(r.NextHops, func(h NextHop) bool {
 		return h.Iface == iface && !h.Gateway.IsValid()
 	})
 }

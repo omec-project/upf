@@ -291,6 +291,48 @@ func TestDesire(t *testing.T) {
 			probe: []NextHop{hop(acc, "10.0.0.1")},
 		},
 		{
+			// The kernel uses the first of the tied routes, and a host-scoped
+			// route doesn't make the network attached.
+			name: "no /32 when a tied host-scoped route comes first",
+			routes: []KernelRoute{
+				{
+					Table: MainTable, Type: RouteUnicast, Scope: ScopeHost,
+					Prefix:   netip.MustParsePrefix("10.0.0.0/24"),
+					NextHops: []NextHop{{Iface: acc}},
+				},
+				onLink("10.0.0.0/24", acc),
+			},
+			neighbors: []Neighbor{neigh(acc, "10.0.0.5", macA, NeighReachable)},
+			want:      defaults(),
+		},
+		{
+			// One route per key: the neighbor's own, not the gateway's.
+			name: "an on-link /32 first among tied routes wins over the gateway",
+			routes: []KernelRoute{
+				onLink("10.0.0.5/32", acc),
+				via("10.0.0.5/32", acc, "10.0.0.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", macB, NeighReachable),
+			},
+			want:  append(defaults(), rt(acc, "10.0.0.5/32", macB)),
+			probe: []NextHop{hop(acc, "10.0.0.5")},
+		},
+		{
+			name: "a gateway route first among tied /32 routes wins over the neighbor",
+			routes: []KernelRoute{
+				via("10.0.0.5/32", acc, "10.0.0.1"),
+				onLink("10.0.0.5/32", acc),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", macB, NeighReachable),
+			},
+			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA)),
+			probe: []NextHop{hop(acc, "10.0.0.1")},
+		},
+		{
 			name: "a multipath route with only on-link next hops is reported",
 			routes: []KernelRoute{{
 				Table: MainTable, Type: RouteUnicast, Scope: 253, Prefix: netip.MustParsePrefix("10.0.0.0/24"),

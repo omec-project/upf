@@ -96,6 +96,8 @@ type Kernel interface {
 	// Dump returns the IPv4 routes in the main table, on every interface,
 	// and the IPv4 neighbors on ifaces. Routes on other interfaces matter
 	// because a more specific one decides where the kernel sends an address.
+	// Routes are in the kernel's order, as a netlink dump lists them: of
+	// two routes tied on prefix and metric, the kernel uses the first.
 	Dump(ctx context.Context, ifaces []string) ([]KernelRoute, []Neighbor, error)
 	// Probe makes the kernel resolve addr on iface, or check a neighbor entry
 	// it already has, by sending one datagram to it out of iface.
