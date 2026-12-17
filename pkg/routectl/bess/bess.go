@@ -35,6 +35,10 @@ const (
 	// lastNextHopGate is the highest gate a next hop may have.
 	lastNextHopGate = dropGate - 1
 
+	// The IPLookup commands the adapter uses.
+	cmdDump  = "dump"
+	cmdApply = "apply"
+
 	errnoNoEntry      = 2  // ENOENT
 	errnoExists       = 17 // EEXIST
 	errnoNotSupported = 95 // ENOTSUP
@@ -103,12 +107,12 @@ func Dial(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 // module. It returns ErrOldBESS if bessd doesn't know them.
 func (a *Adapter) CheckVersion(ctx context.Context, iface string) error {
 	dump := &pb.IPLookupCommandDumpResponse{}
-	if err := a.command(ctx, routesModule(iface), "dump", &pb.EmptyArg{}, dump); err != nil {
+	if err := a.command(ctx, routesModule(iface), cmdDump, &pb.EmptyArg{}, dump); err != nil {
 		return versionError(err)
 	}
 
 	apply := &pb.IPLookupCommandApplyResponse{}
-	if err := a.command(ctx, routesModule(iface), "apply", &pb.IPLookupCommandApplyArg{}, apply); err != nil {
+	if err := a.command(ctx, routesModule(iface), cmdApply, &pb.IPLookupCommandApplyArg{}, apply); err != nil {
 		return versionError(err)
 	}
 

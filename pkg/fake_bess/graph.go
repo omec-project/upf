@@ -37,13 +37,34 @@ const (
 	errnoInvalid      = 22 // EINVAL
 )
 
-// The module classes the graph knows, with their gate counts.
+// The module classes the graph knows.
+const (
+	classIPLookup = "IPLookup"
+	classUpdate   = "Update"
+	classMerge    = "Merge"
+	classSink     = "Sink"
+)
+
+// moduleClasses gives each class its gate counts.
 var moduleClasses = map[string]struct{ igates, ogates uint64 }{
-	"IPLookup": {1, MaxGates},
-	"Update":   {1, 1},
-	"Merge":    {MaxGates, 1},
-	"Sink":     {1, 0},
+	classIPLookup: {1, MaxGates},
+	classUpdate:   {1, 1},
+	classMerge:    {MaxGates, 1},
+	classSink:     {1, 0},
 }
+
+// The RPCs the graph serves, as a Call or a Fault names them.
+const (
+	MethodListModules       = "ListModules"
+	MethodCreateModule      = "CreateModule"
+	MethodDestroyModule     = "DestroyModule"
+	MethodConnectModules    = "ConnectModules"
+	MethodDisconnectModules = "DisconnectModules"
+	MethodGetModuleInfo     = "GetModuleInfo"
+	MethodModuleCommand     = "ModuleCommand"
+	MethodPauseAll          = "PauseAll"
+	MethodResumeAll         = "ResumeAll"
+)
 
 type gateEnd struct {
 	module string
@@ -128,10 +149,10 @@ func (b *FakeBESS) AddRoutePipeline(iface string) {
 	defer s.mtx.Unlock()
 
 	routes, merge, sink := iface+"Routes", iface+"Merge", iface+"bad_route"
-	s.graph[routes] = newGraphModule(routes, "IPLookup")
+	s.graph[routes] = newGraphModule(routes, classIPLookup)
 	s.graph[routes].defaultGate = MaxGates - 1
-	s.graph[merge] = newGraphModule(merge, "Merge")
-	s.graph[sink] = newGraphModule(sink, "Sink")
+	s.graph[merge] = newGraphModule(merge, classMerge)
+	s.graph[sink] = newGraphModule(sink, classSink)
 	s.graph[routes].ogates[MaxGates-1] = gateEnd{module: sink}
 }
 
@@ -142,7 +163,7 @@ func (b *FakeBESS) RouteTable(name string) map[netip.Prefix]uint64 {
 	defer b.service.mtx.Unlock()
 
 	m := b.service.graph[name]
-	if m == nil || m.mclass != "IPLookup" {
+	if m == nil || m.mclass != classIPLookup {
 		return nil
 	}
 
@@ -224,7 +245,7 @@ func (b *fakeBessService) ListModules(_ context.Context, _ *bess_pb.EmptyRequest
 
 	resp := &bess_pb.ListModulesResponse{}
 
-	berr, err := b.run(Call{Method: "ListModules"}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodListModules}, func() *bess_pb.Error {
 		for _, name := range slices.Sorted(maps.Keys(b.graph)) {
 			resp.Modules = append(resp.Modules, &bess_pb.ListModulesResponse_Module{Name: name, Mclass: b.graph[name].mclass})
 		}
@@ -246,7 +267,7 @@ func (b *fakeBessService) CreateModule(_ context.Context, req *bess_pb.CreateMod
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
-	berr, err := b.run(Call{Method: "CreateModule", Module: req.Name}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodCreateModule, Module: req.Name}, func() *bess_pb.Error {
 		if _, ok := moduleClasses[req.Mclass]; !ok {
 			return bessError(errnoNoEntry, "No mclass '%s' found", req.Mclass)
 		}
@@ -257,7 +278,7 @@ func (b *fakeBessService) CreateModule(_ context.Context, req *bess_pb.CreateMod
 
 		m := newGraphModule(req.Name, req.Mclass)
 
-		if req.Mclass == "Update" && req.Arg != nil {
+		if req.Mclass == classUpdate && req.Arg != nil {
 			arg := &bess_pb.UpdateArg{}
 			if err := req.Arg.UnmarshalTo(arg); err != nil {
 				return bessError(errnoInvalid, "%v", err)
@@ -281,7 +302,7 @@ func (b *fakeBessService) DestroyModule(_ context.Context, req *bess_pb.DestroyM
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
-	berr, err := b.run(Call{Method: "DestroyModule", Module: req.Name}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodDestroyModule, Module: req.Name}, func() *bess_pb.Error {
 		if _, ok := b.graph[req.Name]; !ok {
 			return bessError(errnoNoEntry, "No module '%s' found", req.Name)
 		}
@@ -306,7 +327,7 @@ func (b *fakeBessService) ConnectModules(_ context.Context, req *bess_pb.Connect
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
-	berr, err := b.run(Call{Method: "ConnectModules", Module: req.M1}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodConnectModules, Module: req.M1}, func() *bess_pb.Error {
 		m1, m2 := b.graph[req.M1], b.graph[req.M2]
 
 		switch {
@@ -337,7 +358,7 @@ func (b *fakeBessService) DisconnectModules(_ context.Context, req *bess_pb.Disc
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
-	berr, err := b.run(Call{Method: "DisconnectModules", Module: req.Name}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodDisconnectModules, Module: req.Name}, func() *bess_pb.Error {
 		m := b.graph[req.Name]
 
 		switch {
@@ -365,7 +386,7 @@ func (b *fakeBessService) GetModuleInfo(_ context.Context, req *bess_pb.GetModul
 
 	resp := &bess_pb.GetModuleInfoResponse{Name: req.Name}
 
-	berr, err := b.run(Call{Method: "GetModuleInfo", Module: req.Name}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodGetModuleInfo, Module: req.Name}, func() *bess_pb.Error {
 		m := b.graph[req.Name]
 		if m == nil {
 			return bessError(errnoNoEntry, "No module '%s' found", req.Name)
@@ -411,7 +432,7 @@ func (b *fakeBessService) PauseAll(_ context.Context, _ *bess_pb.EmptyRequest) (
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
-	b.calls = append(b.calls, Call{Method: "PauseAll"})
+	b.calls = append(b.calls, Call{Method: MethodPauseAll})
 
 	return &bess_pb.EmptyResponse{}, nil
 }
@@ -420,7 +441,7 @@ func (b *fakeBessService) ResumeAll(_ context.Context, _ *bess_pb.EmptyRequest) 
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
-	b.calls = append(b.calls, Call{Method: "ResumeAll"})
+	b.calls = append(b.calls, Call{Method: MethodResumeAll})
 
 	return &bess_pb.EmptyResponse{}, nil
 }
@@ -429,16 +450,16 @@ func (b *fakeBessService) ResumeAll(_ context.Context, _ *bess_pb.EmptyRequest) 
 func (b *fakeBessService) graphCommand(m *graphModule, req *bess_pb.CommandRequest) (*bess_pb.CommandResponse, error) {
 	resp := &bess_pb.CommandResponse{}
 
-	berr, err := b.run(Call{Method: "ModuleCommand", Module: req.Name, Cmd: req.Cmd}, func() *bess_pb.Error {
+	berr, err := b.run(Call{Method: MethodModuleCommand, Module: req.Name, Cmd: req.Cmd}, func() *bess_pb.Error {
 		var (
 			data *anypb.Any
 			berr *bess_pb.Error
 		)
 
 		switch m.mclass {
-		case "IPLookup":
+		case classIPLookup:
 			data, berr = m.ipLookupCommand(req.Cmd, req.Arg)
-		case "Update":
+		case classUpdate:
 			berr = m.updateCommand(req.Cmd, req.Arg)
 		default:
 			berr = bessError(errnoNotSupported, "'%s' does not support command '%s'", m.name, req.Cmd)

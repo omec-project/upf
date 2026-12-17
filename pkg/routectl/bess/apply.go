@@ -264,7 +264,7 @@ func (a *Adapter) applyRoutes(ctx context.Context, iface string, arg *pb.IPLooku
 ) {
 	resp := &pb.IPLookupCommandApplyResponse{}
 
-	err := a.command(ctx, routesModule(iface), "apply", arg, resp)
+	err := a.command(ctx, routesModule(iface), cmdApply, arg, resp)
 	if err == nil && (len(resp.Deletes) != len(remove) || len(resp.Adds) != len(adds)) {
 		err = fmt.Errorf("%s apply: %d results for %d deletes and %d adds",
 			routesModule(iface), len(resp.Deletes)+len(resp.Adds), len(remove), len(adds))

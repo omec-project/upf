@@ -61,7 +61,7 @@ type testBESS struct {
 func serve(t *testing.T, addr string) *fake_bess.FakeBESS {
 	t.Helper()
 
-	lis, err := net.Listen("tcp", addr)
+	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,11 @@ func serve(t *testing.T, addr string) *fake_bess.FakeBESS {
 		f.AddRoutePipeline(iface)
 	}
 
-	go func() { _ = f.Serve(lis) }()
+	go func() {
+		if err := f.Serve(lis); err != nil {
+			t.Errorf("fake bessd: %v", err)
+		}
+	}()
 
 	t.Cleanup(f.Stop)
 
@@ -81,7 +85,7 @@ func serve(t *testing.T, addr string) *fake_bess.FakeBESS {
 func newTestBESS(t *testing.T) *testBESS {
 	t.Helper()
 
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +170,8 @@ func (b *testBESS) changesSince(mark int) []fake_bess.Call {
 
 	for _, c := range b.fake.Calls()[mark:] {
 		switch {
-		case c.Method == "ListModules", c.Method == "GetModuleInfo",
-			c.Method == "ModuleCommand" && c.Cmd == "dump":
+		case c.Method == fake_bess.MethodListModules, c.Method == fake_bess.MethodGetModuleInfo,
+			c.Method == fake_bess.MethodModuleCommand && c.Cmd == cmdDump:
 		default:
 			changes = append(changes, c)
 		}
@@ -201,7 +205,10 @@ func (b *testBESS) disconnect(t *testing.T, from string, gate uint64) {
 func (b *testBESS) create(t *testing.T, name string, mac net.HardwareAddr) {
 	t.Helper()
 
-	arg, _ := anypb.New(&pb.UpdateArg{Fields: []*pb.UpdateArg_Field{{Size: 6, Value: macValue(mac)}}})
+	arg, err := anypb.New(&pb.UpdateArg{Fields: []*pb.UpdateArg_Field{{Size: 6, Value: macValue(mac)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	resp, err := b.client.CreateModule(t.Context(), &pb.CreateModuleRequest{Name: name, Mclass: "Update", Arg: arg})
 	if err != nil || resp.Error.GetCode() != 0 {
@@ -217,7 +224,7 @@ func (b *testBESS) addRoute(t *testing.T, iface, prefix string, gate uint64) {
 		{Prefix: p.Addr().String(), PrefixLen: uint64(p.Bits()), Gate: gate},
 	}}
 
-	if err := b.a.command(t.Context(), routesModule(iface), "apply", arg, &pb.IPLookupCommandApplyResponse{}); err != nil {
+	if err := b.a.command(t.Context(), routesModule(iface), cmdApply, arg, &pb.IPLookupCommandApplyResponse{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -461,7 +468,7 @@ func TestAFailedCreateLeavesTheRouteOnItsOldPath(t *testing.T) {
 
 	newMAC := mustMAC("02:00:00:00:00:0c")
 	k.Neighbors[0].MAC = newMAC
-	b.fake.InjectFault(fake_bess.Fault{Method: "CreateModule", Module: dstMACModule(core, newMAC)})
+	b.fake.InjectFault(fake_bess.Fault{Method: fake_bess.MethodCreateModule, Module: dstMACModule(core, newMAC)})
 
 	report := b.reconcile(t, k)
 	if !report.NeedsRetry() || len(report.Result.Failed) != 1 || report.Result.Failed[0].RouteKey != key(core, "0.0.0.0/0") {
@@ -483,7 +490,7 @@ func TestAnUncertainApplyIsSettledByTheNextRead(t *testing.T) {
 	b := newTestBESS(t)
 	k := upfKernel()
 
-	b.fake.InjectFault(fake_bess.Fault{Method: "ModuleCommand", Module: routesModule(core), Cmd: "apply", Mode: fake_bess.FaultLoseResponse})
+	b.fake.InjectFault(fake_bess.Fault{Method: fake_bess.MethodModuleCommand, Module: routesModule(core), Cmd: cmdApply, Mode: fake_bess.FaultLoseResponse})
 
 	if report := b.reconcile(t, k); !report.NeedsRetry() {
 		t.Fatal("a lost apply response was reported as success")
@@ -498,7 +505,7 @@ func TestAnUncertainApplyIsSettledByTheNextRead(t *testing.T) {
 func TestAFailedApplyFailsOnlyItsInterface(t *testing.T) {
 	b := newTestBESS(t)
 
-	b.fake.InjectFault(fake_bess.Fault{Method: "ModuleCommand", Module: routesModule(acc), Cmd: "apply", Mode: fake_bess.FaultLoseRequest})
+	b.fake.InjectFault(fake_bess.Fault{Method: fake_bess.MethodModuleCommand, Module: routesModule(acc), Cmd: cmdApply, Mode: fake_bess.FaultLoseRequest})
 
 	report := b.reconcile(t, upfKernel())
 
@@ -527,9 +534,9 @@ func TestRoutesChangeOnlyThroughApply(t *testing.T) {
 
 	for _, c := range b.fake.Calls() {
 		switch {
-		case c.Method == "PauseAll", c.Method == "ResumeAll":
+		case c.Method == fake_bess.MethodPauseAll, c.Method == fake_bess.MethodResumeAll:
 			t.Errorf("the adapter called %s", c.Method)
-		case c.Method == "ModuleCommand" && c.Cmd != "dump" && c.Cmd != "apply":
+		case c.Method == fake_bess.MethodModuleCommand && c.Cmd != cmdDump && c.Cmd != cmdApply:
 			t.Errorf("the adapter ran %s", c)
 		}
 	}
@@ -566,7 +573,7 @@ func TestCheckVersion(t *testing.T) {
 		t.Errorf("CheckVersion: %v", err)
 	}
 
-	b.fake.InjectFault(fake_bess.Fault{Method: "ModuleCommand", Cmd: "dump", Code: errnoNotSupported})
+	b.fake.InjectFault(fake_bess.Fault{Method: fake_bess.MethodModuleCommand, Cmd: cmdDump, Code: errnoNotSupported})
 
 	if err := b.a.CheckVersion(t.Context(), acc); !errors.Is(err, ErrOldBESS) {
 		t.Errorf("CheckVersion on an old bessd: %v", err)

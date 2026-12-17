@@ -95,7 +95,7 @@ func (a *Adapter) readIface(ctx context.Context, iface string, modules []*pb.Lis
 	}
 
 	dump := &pb.IPLookupCommandDumpResponse{}
-	if err := a.command(ctx, routesModule(iface), "dump", &pb.EmptyArg{}, dump); err != nil {
+	if err := a.command(ctx, routesModule(iface), cmdDump, &pb.EmptyArg{}, dump); err != nil {
 		return nil, nil, nil, err
 	}
 
