@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 The Linux Foundation
+// SPDX-License-Identifier: Apache-2.0
+
+package routectl
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// DefaultProbeInterval is how recently a next hop may have been probed
+// before a reconcile skips it.
+const DefaultProbeInterval = 3 * time.Second
+
+// A Reconciler makes a datapath's routes follow the kernel's tables, one
+// Reconcile at a time. It is not safe for concurrent use: one goroutine runs
+// the reconciles.
+type Reconciler struct {
+	Kernel   Kernel
+	Datapath Datapath
+	// Ifaces are the watched interfaces.
+	Ifaces []string
+	// ProbeInterval limits how often a next hop is probed, so that a burst
+	// of reconciles does not flood probes. Zero means DefaultProbeInterval.
+	ProbeInterval time.Duration
+	// Now returns the current time. Nil means time.Now.
+	Now func() time.Time
+
+	// probed is when each next hop was last probed. It only paces probes:
+	// no reconcile's result depends on it.
+	probed map[NextHop]time.Time
+}
+
+// A Report is what one reconcile found and did.
+type Report struct {
+	Desired Desired
+	Applied []Route
+	Broken  []RouteKey
+	Set     []Route
+	Remove  []RouteKey
+	Result  Result
+	// Probed lists the next hops probed, and ProbeErrors the probes that
+	// could not be sent.
+	Probed      []NextHop
+	ProbeErrors []error
+}
+
+// Changed reports whether the reconcile found a difference to apply.
+func (r *Report) Changed() bool {
+	return len(r.Set) > 0 || len(r.Remove) > 0
+}
+
+// Reconcile reads the kernel and the datapath, applies the difference, and
+// probes the next hops that routes need. It returns an error if a read or the
+// batch as a whole failed; routes that failed on their own are in the
+// report's Result. Either way, the caller should schedule another reconcile,
+// whose reads are the retry.
+func (r *Reconciler) Reconcile(ctx context.Context) (*Report, error) {
+	report := &Report{}
+
+	routes, neighbors, err := r.Kernel.Dump(ctx, r.Ifaces)
+	if err != nil {
+		return report, fmt.Errorf("dumping the kernel's tables: %w", err)
+	}
+
+	report.Desired = Desire(r.Ifaces, routes, neighbors)
+
+	// The probes don't depend on the datapath, so they go out even if
+	// reading or changing it fails.
+	defer r.probe(ctx, report)
+
+	report.Applied, report.Broken, err = r.Datapath.Read(ctx, r.Ifaces)
+	if err != nil {
+		return report, fmt.Errorf("reading the datapath: %w", err)
+	}
+
+	report.Set, report.Remove = Diff(report.Desired.Routes, report.Applied, report.Broken)
+
+	// Apply is called even with no routes to change, so the datapath can
+	// finish what its Read found, such as removing modules nothing uses.
+	report.Result, err = r.Datapath.Apply(ctx, report.Set, report.Remove)
+	if err != nil {
+		return report, fmt.Errorf("applying %d routes and removing %d: %w", len(report.Set), len(report.Remove), err)
+	}
+
+	return report, nil
+}
+
+// NeedsRetry reports whether some of the difference may not have been
+// applied, so the caller should reconcile again soon.
+func (r *Report) NeedsRetry() bool {
+	return len(r.Result.Failed) > 0
+}
+
+// probe probes every next hop the desired routes need that was not probed in
+// the last ProbeInterval.
+func (r *Reconciler) probe(ctx context.Context, report *Report) {
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+
+	interval := r.ProbeInterval
+	if interval == 0 {
+		interval = DefaultProbeInterval
+	}
+
+	if r.probed == nil {
+		r.probed = map[NextHop]time.Time{}
+	}
+
+	for hop, last := range r.probed {
+		if now().Sub(last) >= interval {
+			delete(r.probed, hop)
+		}
+	}
+
+	for _, hop := range report.Desired.Probe {
+		// A probe that can't be sent now must not count as recent, or a
+		// retry with a fresh context would skip it.
+		if ctx.Err() != nil {
+			return
+		}
+
+		t := now()
+		if last, ok := r.probed[hop]; ok && t.Sub(last) < interval {
+			continue
+		}
+
+		r.probed[hop] = t
+		report.Probed = append(report.Probed, hop)
+
+		if err := r.Kernel.Probe(ctx, hop); err != nil {
+			report.ProbeErrors = append(report.ProbeErrors, fmt.Errorf("probing %s: %w", hop, err))
+		}
+	}
+}

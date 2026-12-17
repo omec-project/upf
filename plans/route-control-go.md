@@ -176,21 +176,45 @@ few cheap reads per reconcile (see "Performance").
 
 ### 1. Desired state comes from the kernel
 
-Each reconcile dumps the main routing table and the neighbor table, asking
-the kernel to return only the watched interfaces' entries, and computes the
-desired BESS routes from them. The subscription to route and neighbor
-events is opened before the first reconcile, so a change made during that
-first dump schedules another reconcile. If the subscription reports an
-error or overflow, it is reopened and a reconcile is scheduled.
+Each reconcile dumps the IPv4 main routing table, on every interface, since
+a more specific route on another interface decides where the kernel sends an
+address, and the neighbor table's entries on the watched interfaces, and
+computes the desired BESS routes from them. The subscription to route and
+neighbor events is opened before the first reconcile, so a change made
+during that first dump schedules another reconcile. If the subscription
+reports an error or overflow, it is reopened and a reconcile is scheduled.
 
-The rules, written down once:
+The rules at a glance, one row per kind of destination on a watched
+interface. "Usable" means the neighbor entry has a non-zero MAC and a state
+in which the kernel uses it (below); "checked" means any state but
+PERMANENT and NOARP, which the kernel never checks.
+
+| Destination | BESS route | Reported | Probed |
+|---|---|---|---|
+| Route in another table, limited to one TOS value, IPv6, or not unicast | None; ignored | No | No |
+| Prefix whose kernel route has a gateway | Prefix → lowest usable IPv4 gateway's MAC; drop if none is usable (an IPv6 gateway is never usable) | Unresolved if dropped; multipath if several gateways | Each IPv4 gateway, unless its entry is unchecked |
+| Same prefix, several routes on one interface | Lowest metric wins; equal metrics form one multipath route | Multipath, if tied | As above |
+| Default route | Always present on each interface: the gateway's MAC as above, or drop if there is no kernel default or it has no gateway | Unresolved if its gateway isn't usable | As above |
+| Attached network (on-link, scope not host, not `/0`, first among tied routes) | None for the network itself, unless its route also has a gateway (then as a gateway route) | Multipath if several next hops | An attached `/32` with no neighbor entry |
+| Usable neighbor on that network, which is the kernel's route for its address | `/32` → its MAC, within 512 routes per network | No | Unless unchecked |
+| Unresolved neighbor there (resolving or FAILED, checked) | `/32` → drop, within the same 512, after usable ones; none if the network's route has a gateway, so its traffic takes the gateway | Unresolved, if dropped | Yes, up to 512 per network |
+| Unusable neighbor in an unchecked state | None | No | No |
+| Neighbor under a more specific route (any interface) | No `/32`; that route decides | No | No |
+| Address the kernel has never resolved | None; takes the next route BESS holds, usually the default | No | No; learned from the host's ARP request |
+
+The rules in detail:
 
 - **Interfaces:** `access.ifname` and `core.ifname` from `upf.jsonc`.
-- **Routes:** IPv4, the main table (254) only, type unicast, output interface
-  in the watched set. A route in any other table is ignored; this is what
-  fixes "a default route in another table deletes the main default".
+- **Routes:** IPv4, the main table (254) only, type unicast, output
+  interface in the watched set. A route in any other table is ignored; this
+  is what fixes "a default route in another table deletes the main default".
+  So is a route limited to one TOS value: the datapath matches the
+  destination alone, so it follows the kernel's route for every other TOS
+  value.
 - **Routes with a gateway:** the prefix maps to the gateway on that
-  interface.
+  interface. A gateway the datapath can't resolve, such as an IPv6 one,
+  still counts as the kernel's choice: the route goes to the drop gate, and a
+  higher-metric route is not programmed in its place.
 - **Several routes for the same prefix on one interface,** with different
   metrics (a backup route, for example): the one with the lowest metric
   wins, as it does in the kernel. Routes with equal metrics, or one route
@@ -205,9 +229,48 @@ The rules, written down once:
   inside the network, with a usable MAC, gets a `/32` route to itself, up to
   512 per network, but only if the attached network is the route the kernel
   would choose for that address: the most specific main-table route that
-  contains it. Otherwise a more specific gateway route covers the address
-  (say `10.0.0.128/25 via 10.0.0.1` inside `10.0.0.0/24`), and a `/32` to
-  the neighbor would send its traffic around that gateway.
+  contains it, the lowest metric among those, and the first in the kernel's
+  order among routes still tied. Otherwise a more specific gateway route
+  covers the address (say `10.0.0.128/25 via 10.0.0.1` inside
+  `10.0.0.0/24`), and a `/32` to the neighbor would send its traffic around
+  that gateway. A host-scoped route chosen this way doesn't count as the
+  attached network. The kernel adapter must list routes in the kernel's
+  order for these ties to be decided right.
+- **Unresolved neighbors on an attached network** each get a `/32` on the
+  drop gate, under the same check: a neighbor the kernel lists without a
+  usable MAC (resolving, or FAILED) and in a state it checks. Reachable and
+  unresolved neighbors share the limit of 512 routes per network, reachable
+  ones first, because each `/24` holding a `/32` takes one of the 512 groups
+  a BESS route table has for prefixes longer than `/24`
+  (`MAX_ROUTE_TBL8S`); unresolved neighbors past the limit are still
+  probed, up to 512. The kernel drops traffic to such a host while it tries to resolve
+  it, and the controller probes it (section 5), so a host that comes back
+  gets its MAC on the next reconcile. This is the rule for unresolved next
+  hops (below), applied to an attached network's neighbors. If the
+  network's route on that interface also has a gateway, such as one route
+  with a direct next hop and a gateway, an unresolved neighbor gets no `/32`
+  and its traffic takes the gateway: the multipath rule (open question 1)
+  picks a usable next hop over a failed one. The network
+  itself gets no route, as in the Python: an address the kernel has never
+  resolved takes the next route the datapath holds, usually the default via
+  a router. The datapath forwards without the kernel, so a drop there would
+  never make the kernel resolve the address; through the router, the host's
+  reply (which needs the UPF's MAC) makes the kernel learn it, and its `/32`
+  follows. A tied gateway route that comes after the attached network is
+  still programmed for that fallback.
+- **Hosts the kernel has not seen yet:** an attached `/32` names its one
+  host, so the controller probes it even with no neighbor entry. A wider
+  network's unseen hosts can't be listed. The kernel learns one when the
+  host sends an ARP request for the UPF's address, which creates the entry,
+  but sending traffic doesn't guarantee that request: a host that already
+  has the UPF's MAC sends none, and a core host may reply through another
+  router. A gNB on an attached access network that has not resolved the UPF
+  sends one before its first uplink packet; a data network host sends one
+  when it replies through the UPF and lacks its MAC. Otherwise an unseen
+  host takes the fallback route above, or, on an interface with no default
+  route (often access), stays unreachable until the kernel learns it some
+  other way. Validation checks both cases from a cold neighbor table
+  (Testing).
 - **The default route:** desired state always holds `0.0.0.0/0` on every
   watched interface, and the controller sets it but never deletes it. Via a
   gateway with a usable MAC, it maps to that gateway. With no kernel default
@@ -306,7 +369,8 @@ is destroyed once a read finds that no route points to it and no desired
 route needs it (see "Order within a batch" in section 4), so the adapter
 keeps no counts.
 
-The exact signatures are settled in PR 2. The point of the
+PR 2 settles the signatures in `pkg/routectl`, with a `Kernel` interface
+beside this one for the kernel's tables and the probe. The point of the
 interface is that module naming and gate wiring stay in the adapter, so the
 module-per-next-hop scheme can change later without touching the
 controller, and the controller can be tested against a fake.
@@ -443,10 +507,13 @@ slow path, with DPDK.
   the container.
 - **One rule decides what to probe:** each reconcile ends by probing every
   next hop a route needs, resolved or not, unless its entry is PERMANENT or
-  NOARP (the kernel does not check those) or it was probed within the last few
-  seconds. The limit on how often only keeps bursts of reconciles from
-  flooding probes; nothing depends on it for correctness. The safety timer's
-  reconciles keep the probes regular when nothing else happens.
+  NOARP (the kernel does not check those) or it was probed within the last
+  few seconds. The neighbors the kernel lists on an attached network without
+  a usable MAC are probed too, up to 512 per network, so a host that failed
+  is noticed when it comes back even if it sends the kernel nothing. The
+  limit on how often only keeps bursts of reconciles from flooding probes;
+  nothing depends on it for correctness. The safety timer's reconciles keep
+  the probes regular when nothing else happens.
 - **Why resolved next hops are probed too:** BESS forwards without the
   kernel, so its traffic never confirms a neighbor. Without a probe, an
   entry ages to STALE and stays there with whatever MAC it last had, even if
@@ -693,7 +760,13 @@ IPv6 routes are out of scope, as they are today.
   host's kernel tables, twelve of them recording where main differs from the
   intent), run against both implementations.
 - **Hardware:** before/after runs on an Aether OnRamp site with af_packet and
-  the full pod (offered by bgrewell), and on the upf-testbed with DPDK.
+  the full pod (offered by bgrewell), and on the upf-testbed with DPDK. Each
+  includes a cold neighbor table, for a host on an attached network on
+  access and on core. First, flush the UPF's entry for the host and the
+  host's entry for the UPF: check that the host's ARP request reaches the
+  UPF, that the kernel learns the host, and that its `/32` follows. Then
+  flush only the UPF's entry, so the host sends no request, and record
+  what traffic to the host does and how long until its `/32` appears.
 
 ## Delivery sequence
 

@@ -165,6 +165,7 @@ TCP
 tcpdump
 td
 TEID
+TOS
 TRex
 STL
 unicast
