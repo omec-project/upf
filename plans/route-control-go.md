@@ -191,7 +191,9 @@ The rules, written down once:
   in the watched set. A route in any other table is ignored; this is what
   fixes "a default route in another table deletes the main default".
 - **Routes with a gateway:** the prefix maps to the gateway on that
-  interface.
+  interface. A gateway the datapath can't resolve, such as an IPv6 one,
+  still counts as the kernel's choice: the route goes to the drop gate, and a
+  higher-metric route is not programmed in its place.
 - **Several routes for the same prefix on one interface,** with different
   metrics (a backup route, for example): the one with the lowest metric
   wins, as it does in the kernel. Routes with equal metrics, or one route
@@ -206,9 +208,11 @@ The rules, written down once:
   inside the network, with a usable MAC, gets a `/32` route to itself, up to
   512 per network, but only if the attached network is the route the kernel
   would choose for that address: the most specific main-table route that
-  contains it. Otherwise a more specific gateway route covers the address
-  (say `10.0.0.128/25 via 10.0.0.1` inside `10.0.0.0/24`), and a `/32` to
-  the neighbor would send its traffic around that gateway.
+  contains it, the lowest metric among those, and the first in the kernel's
+  order among routes still tied. Otherwise a more specific gateway route
+  covers the address (say `10.0.0.128/25 via 10.0.0.1` inside
+  `10.0.0.0/24`), and a `/32` to the neighbor would send its traffic around
+  that gateway.
 - **The default route:** desired state always holds `0.0.0.0/0` on every
   watched interface, and the controller sets it but never deletes it. Via a
   gateway with a usable MAC, it maps to that gateway. With no kernel default
@@ -445,10 +449,13 @@ slow path, with DPDK.
   the container.
 - **One rule decides what to probe:** each reconcile ends by probing every
   next hop a route needs, resolved or not, unless its entry is PERMANENT or
-  NOARP (the kernel does not check those) or it was probed within the last few
-  seconds. The limit on how often only keeps bursts of reconciles from
-  flooding probes; nothing depends on it for correctness. The safety timer's
-  reconciles keep the probes regular when nothing else happens.
+  NOARP (the kernel does not check those) or it was probed within the last
+  few seconds. The neighbors the kernel lists on an attached network without
+  a usable MAC are probed too, up to 512 per network, so a host that failed
+  is noticed when it comes back even if it sends the kernel nothing. The
+  limit on how often only keeps bursts of reconciles from flooding probes;
+  nothing depends on it for correctness. The safety timer's reconciles keep
+  the probes regular when nothing else happens.
 - **Why resolved next hops are probed too:** BESS forwards without the
   kernel, so its traffic never confirms a neighbor. Without a probe, an
   entry ages to STALE and stays there with whatever MAC it last had, even if

@@ -151,7 +151,7 @@ func TestDesire(t *testing.T) {
 			probe:      []NextHop{hop(core, "10.0.1.1"), hop(core, "10.0.1.2")},
 		},
 		{
-			name:   "an attached network: a route per usable neighbor, none for the network",
+			name:   "an attached network: a route per usable neighbor, none for the network, probes for the rest",
 			routes: []KernelRoute{onLink("10.0.0.0/24", acc)},
 			neighbors: []Neighbor{
 				neigh(acc, "10.0.0.5", macA, NeighReachable),
@@ -160,7 +160,7 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.1.5", macC, NeighReachable), // outside the network
 			},
 			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA)),
-			probe: []NextHop{hop(acc, "10.0.0.5")},
+			probe: []NextHop{hop(acc, "10.0.0.5"), hop(acc, "10.0.0.6"), hop(acc, "10.0.0.7")},
 		},
 		{
 			name: "no /32 for a neighbor under a more specific gateway route",
@@ -196,7 +196,7 @@ func TestDesire(t *testing.T) {
 			want:      defaults(),
 		},
 		{
-			name: "host-scope, unwatched-interface, IPv6 and IPv6-gateway routes are ignored",
+			name: "host-scope, unwatched-interface and IPv6 routes are ignored",
 			routes: []KernelRoute{
 				func() KernelRoute { r := onLink("10.9.0.0/16", acc); r.Scope = ScopeHost; return r }(),
 				via("10.8.0.0/16", "eth9", "10.0.9.1"),
@@ -204,13 +204,62 @@ func TestDesire(t *testing.T) {
 					Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("2001:db8::/32"),
 					NextHops: []NextHop{hop(core, "2001:db8::1")},
 				},
-				{
-					Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("10.7.0.0/16"),
-					NextHops: []NextHop{hop(core, "fe80::1")},
-				},
 			},
 			neighbors: []Neighbor{neigh(acc, "10.9.0.5", macA, NeighReachable)},
 			want:      defaults(),
+		},
+		{
+			// The kernel would use the IPv6 gateway, which the datapath
+			// can't resolve, so the backup must not be programmed instead.
+			name: "a winning route through an IPv6 gateway is unresolved, not replaced by its backup",
+			routes: []KernelRoute{
+				metric(via("10.7.0.0/16", core, "10.0.1.1"), 200),
+				metric(via("10.7.0.0/16", core, "fe80::1"), 100),
+			},
+			neighbors:  []Neighbor{neigh(core, "10.0.1.1", macA, NeighReachable)},
+			want:       append(defaults(), rt(core, "10.7.0.0/16", "")),
+			unresolved: []RouteKey{key(core, "10.7.0.0/16")},
+		},
+		{
+			name: "a kernel multipath route split across interfaces is reported on each",
+			routes: []KernelRoute{{
+				Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("0.0.0.0/0"),
+				NextHops: []NextHop{hop(acc, "10.0.0.1"), hop(core, "10.0.1.1")},
+			}},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(core, "10.0.1.1", macB, NeighReachable),
+			},
+			want:      []Route{rt(acc, "0.0.0.0/0", macA), rt(core, "0.0.0.0/0", macB)},
+			multipath: []RouteKey{key(acc, "0.0.0.0/0"), key(core, "0.0.0.0/0")},
+			probe:     []NextHop{hop(acc, "10.0.0.1"), hop(core, "10.0.1.1")},
+		},
+		{
+			// Linux uses the first of two routes tied on prefix and metric.
+			name: "no /32 when a tied gateway route comes first in the kernel's order",
+			routes: []KernelRoute{
+				via("10.0.0.0/24", core, "10.0.1.1"),
+				onLink("10.0.0.0/24", acc),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.5", macA, NeighReachable),
+				neigh(core, "10.0.1.1", macB, NeighReachable),
+			},
+			want:  append(defaults(), rt(core, "10.0.0.0/24", macB)),
+			probe: []NextHop{hop(core, "10.0.1.1")},
+		},
+		{
+			name: "a /32 when the attached network comes first among tied routes",
+			routes: []KernelRoute{
+				onLink("10.0.0.0/24", acc),
+				via("10.0.0.0/24", core, "10.0.1.1"),
+			},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.5", macA, NeighReachable),
+				neigh(core, "10.0.1.1", macB, NeighReachable),
+			},
+			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA), rt(core, "10.0.0.0/24", macB)),
+			probe: []NextHop{hop(acc, "10.0.0.5"), hop(core, "10.0.1.1")},
 		},
 		{
 			name:   "a default route with no gateway goes to the drop gate",

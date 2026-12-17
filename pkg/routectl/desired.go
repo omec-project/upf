@@ -10,12 +10,12 @@ import (
 )
 
 // MaxNeighborsPerNetwork caps how many neighbors on one attached network get
-// a route of their own.
+// a route of their own, and how many of its unresolved neighbors are probed.
 const MaxNeighborsPerNetwork = 512
 
-// DefaultRoute is the prefix of the default route, which every watched
+// defaultRoute is the prefix of the default route, which every watched
 // interface always has.
-var DefaultRoute = netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+var defaultRoute = netip.PrefixFrom(netip.IPv4Unspecified(), 0)
 
 // Desired is what the kernel's tables call for in the datapath.
 type Desired struct {
@@ -25,8 +25,8 @@ type Desired struct {
 	// Unresolved lists the routes on the drop gate because none of their
 	// gateways has a usable MAC yet.
 	Unresolved []RouteKey
-	// Multipath lists the routes with several gateways, of which only one
-	// is programmed.
+	// Multipath lists the routes the kernel spreads over several next hops,
+	// of which only one is programmed on each interface.
 	Multipath []RouteKey
 	// Probe lists the next hops the routes need whose neighbor entries the
 	// kernel checks, sorted.
@@ -53,9 +53,10 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 
 	b := builder{neighs: neighs, probe: map[NextHop]bool{}}
 	chosen := chooseRoutes(watched, main)
+	attached := map[RouteKey]bool{}
 
 	for _, iface := range ifaces {
-		key := RouteKey{Iface: iface, Prefix: DefaultRoute}
+		key := RouteKey{Iface: iface, Prefix: defaultRoute}
 		if _, ok := chosen[key]; !ok {
 			b.routes = append(b.routes, Route{RouteKey: key})
 		}
@@ -64,21 +65,23 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 	for key, c := range chosen {
 		switch {
 		case len(c.gateways) > 0:
-			b.addGatewayRoute(key, c.gateways)
+			b.addGatewayRoute(key, c)
 		case key.Prefix.Bits() > 0 && c.scope != ScopeHost:
-			b.addAttachedNetwork(key, main)
-		case key.Prefix == DefaultRoute:
+			attached[key] = true
+		case key.Prefix == defaultRoute:
 			// A default route with no gateway can't be followed: the
 			// datapath has no MAC for "any address on this link".
 			b.routes = append(b.routes, Route{RouteKey: key})
 		}
 	}
 
+	b.addAttachedHosts(attached, main)
+
 	return b.result()
 }
 
-// mainRoutes returns the IPv4 routes in the main table, with their prefixes
-// masked. A route in any other table is ignored.
+// mainRoutes returns the IPv4 routes in the main table, in the kernel's
+// order, with their prefixes masked. A route in any other table is ignored.
 func mainRoutes(routes []KernelRoute) []KernelRoute {
 	var main []KernelRoute
 
@@ -100,6 +103,9 @@ type choice struct {
 	metric   int
 	gateways []netip.Addr
 	scope    int
+	// multipath is set when a chosen route has several next hops, even if
+	// only one of them is on this interface.
+	multipath bool
 }
 
 // chooseRoutes picks, for each prefix on each watched interface, the next
@@ -114,9 +120,7 @@ func chooseRoutes(watched map[string]bool, main []KernelRoute) map[RouteKey]*cho
 		}
 
 		for _, hop := range r.NextHops {
-			// An IPv4 route through an IPv6 gateway has no IPv4 neighbor to
-			// resolve, so it is skipped.
-			if !watched[hop.Iface] || (hop.Gateway.IsValid() && !hop.Gateway.Is4()) {
+			if !watched[hop.Iface] {
 				continue
 			}
 
@@ -130,6 +134,11 @@ func chooseRoutes(watched map[string]bool, main []KernelRoute) map[RouteKey]*cho
 				continue
 			}
 
+			c.multipath = c.multipath || len(r.NextHops) > 1
+
+			// A gateway the datapath can't resolve, such as an IPv6 one,
+			// is kept: it is still the kernel's choice, and leaving it out
+			// would promote a route the kernel did not choose.
 			if hop.Gateway.IsValid() {
 				c.gateways = append(c.gateways, hop.Gateway)
 			}
@@ -149,17 +158,22 @@ type builder struct {
 
 // addGatewayRoute maps key to the lowest gateway address with a usable MAC,
 // or to the drop gate if none has one.
-func (b *builder) addGatewayRoute(key RouteKey, gateways []netip.Addr) {
+func (b *builder) addGatewayRoute(key RouteKey, c *choice) {
+	gateways := slices.Clone(c.gateways)
 	slices.SortFunc(gateways, netip.Addr.Compare)
 	gateways = slices.Compact(gateways)
 
-	if len(gateways) > 1 {
+	if len(gateways) > 1 || c.multipath {
 		b.multipath = append(b.multipath, key)
 	}
 
 	route := Route{RouteKey: key}
 
 	for _, gw := range gateways {
+		if !gw.Is4() {
+			continue // never usable, and nothing to probe
+		}
+
 		hop := NextHop{Iface: key.Iface, Gateway: gw}
 		n, ok := b.neighs[hop]
 		b.needs(hop, n, ok)
@@ -176,61 +190,75 @@ func (b *builder) addGatewayRoute(key RouteKey, gateways []netip.Addr) {
 	b.routes = append(b.routes, route)
 }
 
-// addAttachedNetwork gives each neighbor on an attached network a route to
-// itself, if the network is the route the kernel would use for it.
-func (b *builder) addAttachedNetwork(network RouteKey, main []KernelRoute) {
-	var hosts []Neighbor
+// addAttachedHosts gives each usable neighbor on an attached network a route
+// to itself, and probes the network's other neighbors, if the network is the
+// route the kernel would use for the neighbor's address.
+func (b *builder) addAttachedHosts(attached map[RouteKey]bool, main []KernelRoute) {
+	hosts := map[RouteKey][]Neighbor{}
 
-	for hop, n := range b.neighs {
-		if hop.Iface == network.Iface && network.Prefix.Contains(n.Addr) && n.usable() &&
-			kernelSendsOnLink(main, n.Addr, network) {
-			hosts = append(hosts, n)
+	for _, n := range b.neighs {
+		r := kernelRouteFor(main, n.Addr)
+		if r == nil || r.Type != RouteUnicast {
+			continue
+		}
+
+		network := RouteKey{Iface: n.Iface, Prefix: r.Prefix}
+		if attached[network] && hasOnLinkHop(r, n.Iface) {
+			hosts[network] = append(hosts[network], n)
 		}
 	}
 
-	slices.SortFunc(hosts, func(a, b Neighbor) int { return a.Addr.Compare(b.Addr) })
+	for _, ns := range hosts {
+		slices.SortFunc(ns, func(a, b Neighbor) int { return a.Addr.Compare(b.Addr) })
 
-	for _, n := range hosts[:min(len(hosts), MaxNeighborsPerNetwork)] {
-		key := RouteKey{Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32)}
-		b.routes = append(b.routes, Route{RouteKey: key, MAC: n.MAC})
-		b.needs(NextHop{Iface: n.Iface, Gateway: n.Addr}, n, true)
+		var routes, probes int
+
+		for _, n := range ns {
+			hop := NextHop{Iface: n.Iface, Gateway: n.Addr}
+
+			switch {
+			case n.usable() && routes < MaxNeighborsPerNetwork:
+				routes++
+				b.routes = append(b.routes, Route{
+					Iface: n.Iface, Prefix: netip.PrefixFrom(n.Addr, 32),
+					MAC: n.MAC,
+				})
+				b.needs(hop, n, true)
+			case !n.usable() && probes < MaxNeighborsPerNetwork:
+				// A host that failed may come back without sending the
+				// kernel anything; probing it is what notices.
+				probes++
+				b.needs(hop, n, true)
+			}
+		}
 	}
 }
 
-// kernelSendsOnLink reports whether the route the kernel would use for addr
-// (the most specific main-table route containing it, lowest metric first) is
-// the attached network. Otherwise a more specific route, say a gateway route
-// inside the network, decides where addr's traffic goes.
-func kernelSendsOnLink(main []KernelRoute, addr netip.Addr, network RouteKey) bool {
-	bits, metric := -1, 0
+// kernelRouteFor returns the route the kernel would use for addr: the most
+// specific main-table route containing it, the lowest metric among those,
+// and the first in the kernel's order among routes still tied.
+func kernelRouteFor(main []KernelRoute, addr netip.Addr) *KernelRoute {
+	var best *KernelRoute
 
-	for _, r := range main {
+	for i := range main {
+		r := &main[i]
 		if !r.Prefix.Contains(addr) {
 			continue
 		}
 
-		if r.Prefix.Bits() > bits || (r.Prefix.Bits() == bits && r.Metric < metric) {
-			bits, metric = r.Prefix.Bits(), r.Metric
+		if best == nil || r.Prefix.Bits() > best.Prefix.Bits() ||
+			(r.Prefix.Bits() == best.Prefix.Bits() && r.Metric < best.Metric) {
+			best = r
 		}
 	}
 
-	if bits != network.Prefix.Bits() {
-		return false
-	}
+	return best
+}
 
-	for _, r := range main {
-		if r.Prefix != network.Prefix || r.Metric != metric || r.Type != RouteUnicast {
-			continue
-		}
-
-		for _, hop := range r.NextHops {
-			if hop.Iface == network.Iface && !hop.Gateway.IsValid() {
-				return true
-			}
-		}
-	}
-
-	return false
+func hasOnLinkHop(r *KernelRoute, iface string) bool {
+	return slices.ContainsFunc(r.NextHops, func(h NextHop) bool {
+		return h.Iface == iface && !h.Gateway.IsValid()
+	})
 }
 
 // needs records that a route needs hop, so it is probed unless the kernel

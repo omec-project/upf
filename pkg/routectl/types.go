@@ -62,9 +62,12 @@ type Datapath interface {
 	// controller sets again.
 	Read(ctx context.Context, ifaces []string) (routes []Route, broken []RouteKey, err error)
 	// Apply sets routes (adds, moves or repairs them) and removes others, in
-	// one batch. An error means the batch as a whole failed; a route that
-	// failed on its own is reported in the Result. Either way, the next Read,
-	// not the Result, is what the controller acts on.
+	// one batch. Each reconcile calls it once after Read, even with nothing to
+	// set or remove, so the datapath can also finish work that Read found,
+	// such as removing modules no route uses. An error means the batch as a
+	// whole failed; a route that failed on its own is reported in the Result.
+	// Either way, the next Read, not the Result, is what the controller acts
+	// on.
 	Apply(ctx context.Context, set []Route, remove []RouteKey) (Result, error)
 }
 

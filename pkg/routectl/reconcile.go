@@ -76,10 +76,9 @@ func (r *Reconciler) Reconcile(ctx context.Context) (*Report, error) {
 	}
 
 	report.Set, report.Remove = Diff(report.Desired.Routes, report.Applied, report.Broken)
-	if !report.Changed() {
-		return report, nil
-	}
 
+	// Apply is called even with no routes to change, so the datapath can
+	// finish what its Read found, such as removing modules nothing uses.
 	report.Result, err = r.Datapath.Apply(ctx, report.Set, report.Remove)
 	if err != nil {
 		return report, fmt.Errorf("applying %d routes and removing %d: %w", len(report.Set), len(report.Remove), err)
@@ -111,16 +110,21 @@ func (r *Reconciler) probe(ctx context.Context, report *Report) {
 		r.probed = map[NextHop]time.Time{}
 	}
 
-	t := now()
-
 	for hop, last := range r.probed {
-		if t.Sub(last) >= interval {
+		if now().Sub(last) >= interval {
 			delete(r.probed, hop)
 		}
 	}
 
 	for _, hop := range report.Desired.Probe {
-		if _, recent := r.probed[hop]; recent {
+		// A probe that can't be sent now must not count as recent, or a
+		// retry with a fresh context would skip it.
+		if ctx.Err() != nil {
+			return
+		}
+
+		t := now()
+		if last, ok := r.probed[hop]; ok && t.Sub(last) < interval {
 			continue
 		}
 

@@ -76,8 +76,24 @@ func TestReconcileConvergesInOne(t *testing.T) {
 
 	checkRoutes(t, "datapath", datapathRoutes(t, d), upfRoutes())
 
-	if report := reconcile(t, r); report.Changed() || len(d.Applies) != 1 {
-		t.Errorf("second reconcile changed %v, %d applies; want nothing", report.Set, len(d.Applies))
+	if report := reconcile(t, r); report.Changed() {
+		t.Errorf("second reconcile changed %v %v; want nothing", report.Set, report.Remove)
+	}
+
+	checkEmptyApply(t, d)
+}
+
+// checkEmptyApply checks that the last Apply had nothing to set or remove:
+// it is still called, so the datapath can finish work its Read found.
+func checkEmptyApply(t *testing.T, d *FakeDatapath) {
+	t.Helper()
+
+	if len(d.Applies) == 0 {
+		t.Fatal("no Apply call")
+	}
+
+	if last := d.Applies[len(d.Applies)-1]; len(last.Set) != 0 || len(last.Remove) != 0 {
+		t.Errorf("last Apply %v; want an empty batch", last)
 	}
 }
 
@@ -87,9 +103,11 @@ func TestReconcileAdoptsExistingRoutes(t *testing.T) {
 	d := NewFakeDatapath(upfRoutes()...)
 	r, _ := newReconciler(upfKernel(), d)
 
-	if report := reconcile(t, r); report.Changed() || len(d.Applies) != 0 {
+	if report := reconcile(t, r); report.Changed() {
 		t.Errorf("changed %v %v; want nothing applied", report.Set, report.Remove)
 	}
+
+	checkEmptyApply(t, d)
 }
 
 // Routes the controller never set are removed, routes the datapath lost are
@@ -247,4 +265,40 @@ func TestReconcileProbes(t *testing.T) {
 	c.t = c.t.Add(time.Millisecond)
 	checkHops(t, "after the interval", reconcile(t, r).Probed, want)
 	checkHops(t, "all probes", k.Probes, append(want, want...))
+}
+
+// Each probe's time is taken as it is sent, so a slow batch of probes does
+// not make the last ones due again straight away.
+func TestReconcileTimesEachProbe(t *testing.T) {
+	k := upfKernel()
+	r, c := newReconciler(k, NewFakeDatapath())
+	k.OnProbe = func(NextHop) { c.t = c.t.Add(DefaultProbeInterval / 2) }
+
+	// Probes access at t0 and core at t0 + interval/2, and ends at
+	// t0 + interval: access is due again, core is not. With one time for
+	// the whole batch, both would be due.
+	reconcile(t, r)
+
+	k.OnProbe = nil
+	checkHops(t, "due", reconcile(t, r).Probed, []NextHop{hop(acc, "10.0.0.1")})
+}
+
+// A probe that can't be sent because the context is done is not counted as
+// sent, so the next reconcile sends it.
+func TestReconcileProbesAfterACanceledContext(t *testing.T) {
+	k := upfKernel()
+	r, _ := newReconciler(k, NewFakeDatapath())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := r.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	if len(k.Probes) != 0 {
+		t.Fatalf("probed %v with a canceled context", k.Probes)
+	}
+
+	checkHops(t, "next reconcile", reconcile(t, r).Probed, []NextHop{hop(acc, "10.0.0.1"), hop(core, "10.0.1.1")})
 }

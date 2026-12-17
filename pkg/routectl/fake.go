@@ -117,6 +117,8 @@ type FakeKernel struct {
 	ProbeErr error
 	// Probes records each probed next hop.
 	Probes []NextHop
+	// OnProbe, if set, is called with each probed next hop.
+	OnProbe func(NextHop)
 }
 
 // Dump returns every route and the neighbors on ifaces.
@@ -139,5 +141,10 @@ func (k *FakeKernel) Dump(_ context.Context, ifaces []string) ([]KernelRoute, []
 // Probe records hop.
 func (k *FakeKernel) Probe(_ context.Context, hop NextHop) error {
 	k.Probes = append(k.Probes, hop)
+
+	if k.OnProbe != nil {
+		k.OnProbe(hop)
+	}
+
 	return k.ProbeErr
 }
