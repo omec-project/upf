@@ -342,9 +342,9 @@ func TestDesire(t *testing.T) {
 			probe: []NextHop{hop(acc, "10.0.0.5"), hop(core, "10.0.0.5")},
 		},
 		{
-			// The kernel drops while it resolves the neighbor; it doesn't
-			// fall back to the tied gateway route.
-			name: "an on-link /32 first among tied routes, unresolved: drop",
+			// Tied routes on one interface form a multipath route, and a
+			// usable gateway is chosen over a failed direct hop.
+			name: "an on-link /32 first among tied routes, unresolved: the gateway",
 			routes: []KernelRoute{
 				onLink("10.0.0.5/32", acc),
 				via("10.0.0.5/32", acc, "10.0.0.1"),
@@ -353,9 +353,24 @@ func TestDesire(t *testing.T) {
 				neigh(acc, "10.0.0.1", macA, NeighReachable),
 				neigh(acc, "10.0.0.5", "", NeighFailed),
 			},
-			want:       append(defaults(), rt(acc, "10.0.0.5/32", "")),
-			unresolved: []RouteKey{key(acc, "10.0.0.5/32")},
-			probe:      []NextHop{hop(acc, "10.0.0.5")},
+			want:  append(defaults(), rt(acc, "10.0.0.5/32", macA)),
+			probe: []NextHop{hop(acc, "10.0.0.1"), hop(acc, "10.0.0.5")},
+		},
+		{
+			// One route with a direct hop and a gateway: a failed host's
+			// traffic takes the gateway, and the host is still probed.
+			name: "a failed host under a direct hop and a gateway takes the gateway",
+			routes: []KernelRoute{{
+				Table: MainTable, Type: RouteUnicast, Prefix: netip.MustParsePrefix("10.0.0.0/24"),
+				NextHops: []NextHop{{Iface: acc}, hop(acc, "10.0.0.1")},
+			}},
+			neighbors: []Neighbor{
+				neigh(acc, "10.0.0.1", macA, NeighReachable),
+				neigh(acc, "10.0.0.5", "", NeighFailed),
+			},
+			want:      append(defaults(), rt(acc, "10.0.0.0/24", macA), rt(acc, "10.0.0.1/32", macA)),
+			multipath: []RouteKey{key(acc, "10.0.0.0/24")},
+			probe:     []NextHop{hop(acc, "10.0.0.1"), hop(acc, "10.0.0.5")},
 		},
 		{
 			name: "a gateway route first among tied /32 routes wins over the neighbor",

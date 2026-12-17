@@ -83,7 +83,7 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 		}
 	}
 
-	hosts := b.addAttachedHosts(attached, main)
+	hosts := b.addAttachedHosts(attached, chosen, main)
 
 	for key := range attached {
 		// An attached /32 names its one host, so a host the kernel has no
@@ -242,8 +242,13 @@ func (b *builder) addGatewayRoute(key RouteKey, c *choice) {
 // itself, if the network is the route the kernel would use for the
 // neighbor's address: to its MAC if usable, otherwise to the drop gate while
 // the kernel resolves it, probing it so a host that comes back is noticed.
+// If the network's route on that interface also has gateways, an unresolved
+// neighbor gets no route and its traffic takes the gateway, as the multipath
+// rule picks a usable next hop over a failed one.
 // It returns the keys of the routes it added.
-func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []KernelRoute) map[RouteKey]bool {
+func (b *builder) addAttachedHosts(
+	attached map[RouteKey]*KernelRoute, chosen map[RouteKey]*choice, main []KernelRoute,
+) map[RouteKey]bool {
 	hosts := map[RouteKey][]Neighbor{}
 	added := map[RouteKey]bool{}
 
@@ -290,7 +295,7 @@ func (b *builder) addAttachedHosts(attached map[RouteKey]*KernelRoute, main []Ke
 				probes++
 				b.needs(hop, n, true)
 
-				if routes == MaxNeighborsPerNetwork {
+				if routes == MaxNeighborsPerNetwork || len(chosen[network].gateways) > 0 {
 					continue
 				}
 

@@ -228,7 +228,11 @@ The rules, written down once:
   probed, up to 512. The kernel drops traffic to such a host while it tries to resolve
   it, and the controller probes it (section 5), so a host that comes back
   gets its MAC on the next reconcile. This is the rule for unresolved next
-  hops (below), applied to an attached network's neighbors. The network
+  hops (below), applied to an attached network's neighbors. If the
+  network's route on that interface also has a gateway, such as one route
+  with a direct next hop and a gateway, an unresolved neighbor gets no `/32`
+  and its traffic takes the gateway: the multipath rule (open question 1)
+  picks a usable next hop over a failed one. The network
   itself gets no route, as in the Python: an address the kernel has never
   resolved takes the next route the datapath holds, usually the default via
   a router. The datapath forwards without the kernel, so a drop there would
