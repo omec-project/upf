@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	pb "github.com/omec-project/upf-epc/pfcpiface/bess_pb"
 	"google.golang.org/grpc"
@@ -117,5 +118,43 @@ func TestSetUpfInfoLeavesPathMonitoringAloneWhenDisabled(t *testing.T) {
 
 	if slices.Contains(sent, "gtpuPathMonitoring clear") {
 		t.Errorf("SetUpfInfo cleared gtpuPathMonitoring with path monitoring disabled; sent: %v", sent)
+	}
+}
+
+// A connection to BESS that has had no RPCs for a while must stay READY. Otherwise gRPC
+// puts it into IDLE, IsConnected reports the datapath down although bessd runs, and every
+// SMF that then associates is refused. The test puts a short idle timeout ahead of the
+// agent's options, which win over it only if they turn idle mode off, so it needs no
+// wait of gRPC's default 30 minutes.
+func TestTheBESSConnectionStaysConnectedWithoutRPCs(t *testing.T) {
+	_, addr := startRecordingBESS(t)
+
+	const idleTimeout = 50 * time.Millisecond
+
+	opts := append([]grpc.DialOption{grpc.WithIdleTimeout(idleTimeout)}, bessDialOptions()...)
+
+	conn, err := grpc.NewClient(addr, opts...)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	b := &bess{addr: addr, conn: conn, client: pb.NewBESSControlClient(conn)}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if _, err := b.client.ModuleCommand(ctx, &pb.CommandRequest{Name: "pdrLookup", Cmd: "clear"}); err != nil {
+		t.Fatalf("ModuleCommand: %v", err)
+	}
+
+	if !b.IsConnected(nil) {
+		t.Fatalf("datapath reported down right after an RPC; state %v", conn.GetState())
+	}
+
+	time.Sleep(10 * idleTimeout)
+
+	if !b.IsConnected(nil) {
+		t.Errorf("datapath reported down after %v without RPCs; state %v", 10*idleTimeout, conn.GetState())
 	}
 }

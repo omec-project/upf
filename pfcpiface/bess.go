@@ -61,6 +61,24 @@ const (
 // largest encoding of every field, and gRPC allocates only what a message needs.
 const bessMaxRecvMsgSize = 64 << 20
 
+// bessDialOptions are the options of the client connection to BESS.
+//
+// Idle mode is off. gRPC otherwise puts a connection without RPCs for 30 minutes
+// into IDLE and connects again only on the next RPC. IsConnected reports a
+// connection that is not READY as a datapath that is down, and an Association
+// Setup is rejected on that. After a quiet half hour the agent then refused every
+// SMF that associated, even with bessd running, and nothing woke the connection,
+// since no session could be set up without an association. Without idle mode the
+// connection stays READY while bessd is up, and reconnects by itself when bessd
+// restarts.
+func bessDialOptions() []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(bessMaxRecvMsgSize)),
+		grpc.WithIdleTimeout(0),
+	}
+}
+
 // notifyRedialInterval is how long to wait before reconnecting to the
 // datapath's notification socket after a dial or read failure. It is a variable
 // so that tests can shorten it.
@@ -1013,9 +1031,7 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) error {
 
 	b.endMarkerChan = make(chan []byte, 1024)
 
-	b.conn, err = grpc.NewClient(b.addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(bessMaxRecvMsgSize)))
+	b.conn, err = grpc.NewClient(b.addr, bessDialOptions()...)
 	if err != nil {
 		return fmt.Errorf("creating the BESS gRPC client for %s: %w", b.addr, err)
 	}
