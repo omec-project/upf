@@ -70,6 +70,10 @@ func (k *Kernel) Watch(ctx context.Context) (<-chan struct{}, error) {
 	return changed, nil
 }
 
+// subscription holds one set of netlink subscriptions. A channel is set
+// only once its subscription has started: the netlink package closes the
+// channel when a started subscription ends, and never closes one whose
+// subscription failed to start.
 type subscription struct {
 	done   chan struct{}
 	routes chan netlink.RouteUpdate
@@ -80,11 +84,8 @@ type subscription struct {
 
 func subscribe() (*subscription, error) {
 	s := &subscription{
-		done:   make(chan struct{}),
-		routes: make(chan netlink.RouteUpdate, 64),
-		neighs: make(chan netlink.NeighUpdate, 64),
-		links:  make(chan netlink.LinkUpdate, 64),
-		errs:   make(chan error, 3),
+		done: make(chan struct{}),
+		errs: make(chan error, 3),
 	}
 
 	onErr := func(err error) {
@@ -94,20 +95,29 @@ func subscribe() (*subscription, error) {
 		}
 	}
 
-	if err := netlink.RouteSubscribeWithOptions(s.routes, s.done, netlink.RouteSubscribeOptions{ErrorCallback: onErr}); err != nil {
-		close(s.done)
+	routes := make(chan netlink.RouteUpdate, 64)
+	if err := netlink.RouteSubscribeWithOptions(routes, s.done, netlink.RouteSubscribeOptions{ErrorCallback: onErr}); err != nil {
+		s.close()
 		return nil, fmt.Errorf("subscribing to routes: %w", err)
 	}
 
-	if err := netlink.NeighSubscribeWithOptions(s.neighs, s.done, netlink.NeighSubscribeOptions{ErrorCallback: onErr}); err != nil {
+	s.routes = routes
+
+	neighs := make(chan netlink.NeighUpdate, 64)
+	if err := netlink.NeighSubscribeWithOptions(neighs, s.done, netlink.NeighSubscribeOptions{ErrorCallback: onErr}); err != nil {
 		s.close()
 		return nil, fmt.Errorf("subscribing to neighbors: %w", err)
 	}
 
-	if err := netlink.LinkSubscribeWithOptions(s.links, s.done, netlink.LinkSubscribeOptions{ErrorCallback: onErr}); err != nil {
+	s.neighs = neighs
+
+	links := make(chan netlink.LinkUpdate, 64)
+	if err := netlink.LinkSubscribeWithOptions(links, s.done, netlink.LinkSubscribeOptions{ErrorCallback: onErr}); err != nil {
 		s.close()
 		return nil, fmt.Errorf("subscribing to links: %w", err)
 	}
+
+	s.links = links
 
 	return s, nil
 }
@@ -154,19 +164,24 @@ func (s *subscription) forward(ctx context.Context, signal func()) bool {
 }
 
 // close ends the subscription's readers and drains what they still send.
+// It drains only the channels of subscriptions that started, since only
+// those are ever closed.
 func (s *subscription) close() {
 	close(s.done)
+	drain(s.routes)
+	drain(s.neighs)
+	drain(s.links)
+}
+
+// drain reads ch in the background until it is closed. A nil ch, whose
+// subscription never started, is left alone.
+func drain[T any](ch chan T) {
+	if ch == nil {
+		return
+	}
 
 	go func() {
-		for range s.routes { //nolint:revive // draining
-		}
-	}()
-	go func() {
-		for range s.neighs { //nolint:revive // draining
-		}
-	}()
-	go func() {
-		for range s.links { //nolint:revive // draining
+		for range ch { //nolint:revive // draining
 		}
 	}()
 }
