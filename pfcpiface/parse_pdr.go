@@ -13,6 +13,7 @@ import (
 
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/wmnsk/go-pfcp/ie"
+	"go.uber.org/zap"
 )
 
 // portRange encapsulates a L4 port range as seen in PDRs. A zero value portRange represents
@@ -324,6 +325,10 @@ type pdr struct {
 
 	appFilter applicationFilter
 
+	// networkInstance is the PDI's Network Instance as its raw octets, empty when
+	// the PDI carried none. Unused by the datapath; see parsePDI.
+	networkInstance string
+
 	precedence  uint32
 	pdrID       uint32
 	fseID       uint64
@@ -344,6 +349,19 @@ type pdr struct {
 	// them, when hasChooseID says the control plane sent one (TS 29.244 clause 5.5.3).
 	chooseID    uint8
 	hasChooseID bool
+
+	// parseLog is where parsing this rule logs, nil for the general PFCP log. A rule parsed
+	// for no PFCP request, an interception criterion, sets it to a log that writes nothing.
+	parseLog *zap.SugaredLogger
+}
+
+// log is the log parsing p writes to.
+func (p *pdr) log() *zap.SugaredLogger {
+	if p.parseLog != nil {
+		return p.parseLog
+	}
+
+	return logger.PfcpLog
 }
 
 func needAllocIP(ueIPaddr *ie.UEIPAddressFields) bool {
@@ -391,10 +409,10 @@ func (p pdr) occupiesSameEntryAs(other pdr) bool {
 func (p pdr) String() string {
 	return fmt.Sprintf("PDR(id=%v, F-SEID=%v, srcIface=%v, tunnelIPv4Dst=%v/%x, "+
 		"tunnelTEID=%v/%x, ueAddress=%v, applicationFilter=%v, precedence=%v, F-SEID IP=%v, "+
-		"counterID=%v, farID=%v, qerIDs=%v, urrIDs=%v, needDecap=%v, allocIPFlag=%v)",
+		"counterID=%v, farID=%v, qerIDs=%v, urrIDs=%v, needDecap=%v, allocIPFlag=%v, networkInstance=%x)",
 		p.pdrID, p.fseID, p.srcIface, int2ip(p.tunnelIP4Dst), p.tunnelIP4DstMask,
 		p.tunnelTEID, p.tunnelTEIDMask, int2ip(p.ueAddress), p.appFilter, p.precedence,
-		p.fseidIP, p.ctrID, p.farID, p.qerIDList, p.urrIDList, p.needDecap, p.allocIPFlag)
+		p.fseidIP, p.ctrID, p.farID, p.qerIDList, p.urrIDList, p.needDecap, p.allocIPFlag, p.networkInstance)
 }
 
 func (p pdr) IsAppFilterEmpty() bool {
@@ -413,7 +431,7 @@ func (p pdr) IsDownlink() bool {
 
 // networkInstanceOf returns the Network Instance (the DNN) of a PDI, or "" when it has
 // none or it cannot be decoded.
-func networkInstanceOf(pdiIEs []*ie.IE) string {
+func networkInstanceOf(pdiIEs []*ie.IE, log *zap.SugaredLogger) string {
 	for _, pdiIE := range pdiIEs {
 		if pdiIE.Type != ie.NetworkInstance {
 			continue
@@ -421,7 +439,7 @@ func networkInstanceOf(pdiIEs []*ie.IE) string {
 
 		ni, err := pdiIE.NetworkInstanceHeuristic()
 		if err != nil {
-			logger.PfcpLog.Warnf("cannot decode the Network Instance of the PDI: %v", err)
+			log.Warnf("cannot decode the Network Instance of the PDI: %v", err)
 			return ""
 		}
 
@@ -444,17 +462,17 @@ func (p *pdr) parseUEAddressIE(ueAddrIE *ie.IE, ippools *IPPools, networkInstanc
 
 	if needAllocIP(ueIPaddr) {
 		/* alloc IPV6 if CHV6 is enabled : TBD */
-		logger.PfcpLog.Infof("UPF should alloc UE IP for SEID %v. CHV4 flag set", p.fseID)
+		p.log().Infof("UPF should alloc UE IP for SEID %v. CHV4 flag set", p.fseID)
 
 		ueIP4, err = ippools.Allocate(networkInstance, p.fseID)
 		if err != nil {
-			logger.PfcpLog.Errorf("failed to allocate UE IP for SEID %v, network instance %q: %v",
+			p.log().Errorf("failed to allocate UE IP for SEID %v, network instance %q: %v",
 				p.fseID, networkInstance, err)
 
 			return err
 		}
 
-		logger.PfcpLog.Debugf("found or allocated UE IP %v for SEID %v, network instance %q",
+		p.log().Debugf("found or allocated UE IP %v for SEID %v, network instance %q",
 			ueIP4, p.fseID, networkInstance)
 
 		p.allocIPFlag = true
@@ -533,10 +551,10 @@ func (p *pdr) parseApplicationID(ie *ie.IE, appPFDs map[string]appPFD) error {
 	}
 
 	for _, flowDesc := range apfd.flowDescs {
-		logger := logger.PfcpLog.With("Application ID", apfd.appID, "Flow Description", flowDesc)
+		logger := p.log().With("Application ID", apfd.appID, "Flow Description", flowDesc)
 		logger.Debug("Parsing flow description of Application ID IE")
 
-		ipf, err := parseFlowDesc(flowDesc, int2ip(p.ueAddress).String())
+		ipf, err := parseFlowDesc(flowDesc, int2ip(p.ueAddress).String(), p.log())
 		if err != nil {
 			return errBadFilterDesc
 		}
@@ -587,9 +605,9 @@ func (p *pdr) parseSDFFilter(ie *ie.IE) error {
 		return ErrOperationFailedWithReason("parse SDF Filter", "empty filter description")
 	}
 
-	logger.PfcpLog.With("Flow Description", flowDesc).Debugln("parsing Flow Description from SDF Filter")
+	p.log().With("Flow Description", flowDesc).Debugln("parsing Flow Description from SDF Filter")
 
-	ipf, err := parseFlowDesc(flowDesc, int2ip(p.ueAddress).String())
+	ipf, err := parseFlowDesc(flowDesc, int2ip(p.ueAddress).String(), p.log())
 	if err != nil {
 		return errBadFilterDesc
 	}
@@ -653,12 +671,12 @@ func (p *pdr) parsePDI(pdiIEs []*ie.IE, appPFDs map[string]appPFD, ippool *IPPoo
 		switch ie2.Type {
 		case ie.ApplicationID:
 			if err := p.parseApplicationID(ie2, appPFDs); err != nil {
-				logger.PfcpLog.Errorf("failed to parse Application ID IE: %v", err)
+				p.log().Errorf("failed to parse Application ID IE: %v", err)
 				return err
 			}
 		case ie.SDFFilter:
 			if err := p.parseSDFFilter(ie2); err != nil {
-				logger.PfcpLog.Errorf("failed to parse SDF Filter IE: %v", err)
+				p.log().Errorf("failed to parse SDF Filter IE: %v", err)
 				return err
 			}
 		}
@@ -669,25 +687,32 @@ func (p *pdr) parsePDI(pdiIEs []*ie.IE, appPFDs map[string]appPFD, ippool *IPPoo
 
 func (p *pdr) processBasicPDI(pdiIEs []*ie.IE, ippools *IPPools) error {
 	// The pool is chosen by the Network Instance IE, wherever it sits in the PDI.
-	networkInstance := networkInstanceOf(pdiIEs)
+	networkInstance := networkInstanceOf(pdiIEs, p.log())
 
 	for _, pdiIE := range pdiIEs {
 		switch pdiIE.Type {
 		case ie.UEIPAddress:
 			if err := p.parseUEAddressIE(pdiIE, ippools, networkInstance); err != nil {
-				logger.PfcpLog.Errorf("failed to parse UE Address IE: %v", err)
+				p.log().Errorf("failed to parse UE Address IE: %v", err)
 				return err
 			}
 		case ie.SourceInterface:
 			if err := p.parseSourceInterfaceIE(pdiIE); err != nil {
-				logger.PfcpLog.Errorf("failed to parse Source Interface IE: %v", err)
+				p.log().Errorf("failed to parse Source Interface IE: %v", err)
 				return err
 			}
 		case ie.FTEID:
 			if err := p.parseFTEID(pdiIE); err != nil {
-				logger.PfcpLog.Errorf("failed to parse F-TEID IE: %v", err)
+				p.log().Errorf("failed to parse F-TEID IE: %v", err)
 				return err
 			}
+		case ie.NetworkInstance:
+			// Retained, not acted on: the datapath does not match on it, but it is a
+			// Lawful Interception detection criterion (3GPP TS 33.128 table 6.2.3-7),
+			// where it is an xs:hexBinary of these octets. Held as the payload bytes
+			// so the comparison is against what was on the wire rather than a decoded
+			// name — the encoding is length-prefixed FQDN labels as often as not.
+			p.networkInstance = string(pdiIE.Payload)
 		}
 	}
 	return nil
@@ -728,7 +753,7 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 		if x.Type == ie.QERID {
 			qerID, errRead := x.QERID()
 			if errRead != nil {
-				logger.PfcpLog.Errorln("qerID read failed")
+				p.log().Errorln("qerID read failed")
 				continue
 			} else {
 				p.qerIDList = append(p.qerIDList, qerID)
@@ -753,7 +778,7 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 			// and 7.5.4.2-1); a URR listed twice is associated once, or the PDR's usage
 			// would be credited to it twice.
 			if slices.Contains(p.urrIDList, urrID) {
-				logger.PfcpLog.Errorf("PDR %d lists URR %d more than once; it is associated once", pdrID, urrID)
+				p.log().Errorf("PDR %d lists URR %d more than once; it is associated once", pdrID, urrID)
 				continue
 			}
 
@@ -763,7 +788,7 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 	}
 	/*qerID, err := ie1.QERID()
 	if err != nil {
-		logger.PfcpLog.Errorln("could not read QER ID!")
+		p.log().Errorln("could not read QER ID!")
 	}*/
 
 	p.precedence = precedence
@@ -783,19 +808,19 @@ func (p *pdr) parseCorePDRFields(
 	var outerHeaderRemoval uint8
 	pdrID, err := ie1.PDRID()
 	if err != nil {
-		logger.PfcpLog.Errorln("could not read PDR ID!")
+		p.log().Errorln("could not read PDR ID!")
 		return 0, 0, 0, 0, err
 	}
 
 	precedence, err := ie1.Precedence()
 	if err != nil {
-		logger.PfcpLog.Errorln("could not read Precedence!")
+		p.log().Errorln("could not read Precedence!")
 		return 0, 0, 0, 0, err
 	}
 
 	pdi, err := ie1.PDI()
 	if err != nil {
-		logger.PfcpLog.Errorln("could not read PDI!")
+		p.log().Errorln("could not read PDI!")
 		return 0, 0, 0, 0, err
 	}
 
@@ -819,7 +844,7 @@ func (p *pdr) parseCorePDRFields(
 
 	farID, err := ie1.FARID()
 	if err != nil {
-		logger.PfcpLog.Errorln("could not read FAR ID!")
+		p.log().Errorln("could not read FAR ID!")
 		return 0, 0, 0, 0, err
 	}
 	return pdrID, precedence, farID, outerHeaderRemoval, nil

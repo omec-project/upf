@@ -21,6 +21,18 @@ func NewInMemoryStore() *InMemoryStore {
 }
 
 func (i *InMemoryStore) GetAllSessions() []PFCPSession {
+	sessions := i.allSessionsQuietly()
+
+	logger.PfcpLog.Debugw("got all PFCP sessions from local store", "sessions", sessions)
+
+	return sessions
+}
+
+// allSessionsQuietly is GetAllSessions without its log line, for lawful interception, which
+// reads sessions on its own account with no PFCP request behind it: logged, those reads would
+// put the sessions of whoever is being intercepted into the general log at the moments the
+// interception plane looks at them (see quietSessions).
+func (i *InMemoryStore) allSessionsQuietly() []PFCPSession {
 	sessions := make([]PFCPSession, 0)
 
 	i.sessions.Range(func(key, value any) bool {
@@ -28,8 +40,6 @@ func (i *InMemoryStore) GetAllSessions() []PFCPSession {
 		sessions = append(sessions, v)
 		return true
 	})
-
-	logger.PfcpLog.Debugw("got all PFCP sessions from local store", "sessions", sessions)
 
 	return sessions
 }
@@ -66,6 +76,18 @@ func (i *InMemoryStore) DeleteAllSessions() bool {
 }
 
 func (i *InMemoryStore) GetSession(fseid uint64) (PFCPSession, bool) {
+	session, ok := i.sessionQuietly(fseid)
+	if !ok {
+		return PFCPSession{}, false
+	}
+
+	logger.PfcpLog.Debugw("Got PFCP session from local store", "session", session)
+
+	return session, ok
+}
+
+// sessionQuietly is GetSession without its log line, for the reason allSessionsQuietly gives.
+func (i *InMemoryStore) sessionQuietly(fseid uint64) (PFCPSession, bool) {
 	sess, ok := i.sessions.Load(fseid)
 	if !ok {
 		return PFCPSession{}, false
@@ -76,7 +98,5 @@ func (i *InMemoryStore) GetSession(fseid uint64) (PFCPSession, bool) {
 		return PFCPSession{}, false
 	}
 
-	logger.PfcpLog.Debugw("Got PFCP session from local store", "session", session)
-
-	return session, ok
+	return session, true
 }

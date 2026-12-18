@@ -500,7 +500,7 @@ func Test_parseFlowDesc(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(
 			tt.name, func(t *testing.T) {
-				got, err := parseFlowDesc(tt.args.flowDesc, tt.args.ueIP)
+				got, err := parseFlowDesc(tt.args.flowDesc, tt.args.ueIP, logger.PfcpLog)
 				if (err != nil) != tt.wantErr {
 					t.Errorf("parseFlowDesc() error = %v, wantErr %v", err, tt.wantErr)
 					return
