@@ -508,7 +508,11 @@ slow path, with DPDK.
   them and the other neighbor would never resolve. The probe sets the
   outgoing interface explicitly, per datagram, with `IP_PKTINFO` and the
   interface index (settled in PR 4). Unlike `SO_BINDTODEVICE`, it needs no
-  capability in the container.
+  capability in the container. The socket is also `SO_DONTROUTE`, so the
+  probe goes to the gateway on that link instead of following the
+  interface's routes: a gateway outside the interface's subnet, reachable
+  through an `onlink` route, would otherwise be sent to the default gateway
+  and never resolved.
 - **One rule decides what to probe:** each reconcile ends by probing every
   next hop a route needs, resolved or not, unless its entry is PERMANENT or
   NOARP (the kernel does not check those) or it was probed within the last

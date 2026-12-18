@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"syscall"
 
 	"github.com/omec-project/upf-epc/pkg/routectl"
 	"github.com/vishvananda/netlink"
@@ -180,6 +181,9 @@ func convertNeigh(n netlink.Neigh, iface string) (routectl.Neighbor, bool) {
 // Probe sends one UDP datagram to hop's gateway out of hop's interface, so
 // the kernel resolves the address there, or checks the entry it has. The
 // interface is set per datagram with IP_PKTINFO, which needs no capability.
+// The socket is SO_DONTROUTE, so the datagram goes to the gateway on that
+// link even when the gateway is outside the interface's subnet (an onlink
+// route) and the interface has another default gateway.
 func (k *Kernel) Probe(_ context.Context, hop routectl.NextHop) error {
 	if !hop.Gateway.Is4() {
 		return fmt.Errorf("probe %s on %s: not an IPv4 address", hop.Gateway, hop.Iface)
@@ -215,7 +219,9 @@ func (k *Kernel) socket() (*ipv4.PacketConn, error) {
 		return k.probe, nil
 	}
 
-	c, err := new(net.ListenConfig).ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
+	lc := net.ListenConfig{Control: dontRoute}
+
+	c, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
 	if err != nil {
 		return nil, fmt.Errorf("opening the probe socket: %w", err)
 	}
@@ -223,4 +229,25 @@ func (k *Kernel) socket() (*ipv4.PacketConn, error) {
 	k.probe = ipv4.NewPacketConn(c)
 
 	return k.probe, nil
+}
+
+// dontRoute sets SO_DONTROUTE on the probe socket. The kernel then looks up
+// a probe's route with link scope, skipping routes through a gateway; with
+// no link-scope route for the address on the interface IP_PKTINFO names, it
+// takes the address to be on that link. Without it, a probe for an onlink
+// gateway outside the interface's subnet would leave by the default route.
+func dontRoute(_, _ string, c syscall.RawConn) error {
+	var serr error
+
+	if err := c.Control(func(fd uintptr) {
+		serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_DONTROUTE, 1)
+	}); err != nil {
+		return err
+	}
+
+	if serr != nil {
+		return fmt.Errorf("setting SO_DONTROUTE: %w", serr)
+	}
+
+	return nil
 }

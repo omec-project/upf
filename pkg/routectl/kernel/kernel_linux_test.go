@@ -221,6 +221,38 @@ func TestProbeNamesItsInterface(t *testing.T) {
 	}
 }
 
+// TestProbeReachesAnOnlinkGateway probes a gateway outside the interface's
+// subnet, reachable only because its route says onlink, on an interface
+// whose default route has another gateway. The probe must ask for the
+// gateway itself, not go out through the default route.
+func TestProbeReachesAnOnlinkGateway(t *testing.T) {
+	inNetns(t)
+
+	c := veth(t, core, "10.0.1.2/24")
+
+	addRoute(t, &netlink.Route{LinkIndex: c.Attrs().Index, Gw: net.ParseIP("10.0.1.1")})
+	addRoute(t, &netlink.Route{
+		LinkIndex: c.Attrs().Index, Dst: cidr("192.0.2.0/24"), Gw: net.ParseIP("198.51.100.1"),
+		Flags: int(netlink.FLAG_ONLINK),
+	})
+
+	k := New()
+	t.Cleanup(func() { _ = k.Close() }) //nolint:errcheck // nothing to do
+
+	if err := k.Probe(t.Context(), hop(core, "198.51.100.1")); err != nil {
+		t.Fatal(err)
+	}
+
+	neighs, err := netlink.NeighList(c.Attrs().Index, netlink.FAMILY_V4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(neighs, func(n netlink.Neigh) bool { return n.IP.Equal(net.ParseIP("198.51.100.1")) }) {
+		t.Errorf("no neighbor entry for 198.51.100.1 on %s, have %v: the probe took the default route", core, neighs)
+	}
+}
+
 func TestWatchSignalsChanges(t *testing.T) {
 	inNetns(t)
 
