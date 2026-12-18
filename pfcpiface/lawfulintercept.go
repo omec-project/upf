@@ -123,6 +123,12 @@ type liShipper struct {
 	mu      sync.Mutex
 	senders map[string]x2x3.Sender // per MDF3 address, created on first use
 
+	// shipping orders copies against tasking changes. ship holds it for reading for the whole
+	// of a copy, from its tag and the lookup of its task to the last enqueue, and
+	// taskingChanged takes it for writing, so a tasking change is not answered over X1 while
+	// a copy looked up before it is still to be numbered or enqueued. See taskingChanged.
+	shipping sync.RWMutex
+
 	// egressDown records that the datapath egress socket is not connected — from the
 	// moment a read on it fails until a redial succeeds, or, after a connection the
 	// datapath closed at once, until a new one has lasted (reconnect). It is the state
@@ -305,7 +311,7 @@ func startLIShipper(cfg *LiConfig, client pb.BESSControlClient, u *upf) error {
 	}
 
 	err = startTriggerListener(cfg, s.tasks, mat.ServerTLS(), issueReporter, enabler, s.ids,
-		s.reclaimUnreferencedSenders, s.addressUnreachable, s.faultProbes()...)
+		s.taskingChanged, s.addressUnreachable, s.faultProbes()...)
 	if err != nil {
 		// The enabler was started above and owns a worker goroutine. A partial
 		// initialisation that returns an error has to leave nothing running, or a
@@ -446,6 +452,41 @@ func (s *liShipper) destinationsInUse() []string {
 	}
 
 	return addrs
+}
+
+// taskingChanged is what the shipper does when the tasking changes, called by the X1 hook
+// after the change is in the store and the enabler has re-parsed it, and before the change is
+// answered.
+//
+// **It first waits for every copy being shipped to be enqueued.** ship reads its task, then
+// takes a delivery client for each of the task's destinations and enqueues the copy, and a
+// client already cached is returned without asking whether the address is still in use. A
+// withdrawal or a modification that removes a destination could otherwise be acknowledged
+// while a copy looked up before it was still to be enqueued for that destination. Taking the
+// write side of shipping waits for those copies, and every copy ship looks up after it sees the
+// new tasking, since the epoch tasksCovering caches against has already moved. Once the change
+// is answered, no copy is enqueued under a task it withdrew or for a destination it removed; a
+// copy already in a destination's delivery queue by then is still sent there.
+//
+// release, when the change strands a numbering context, is run while no copy is being
+// shipped: every copy numbered under the context before it, and none after it, since a copy
+// looked up after the change does not take the stranded key. Released before the wait, a
+// copy looked up before the change re-created the context at zero, which nothing would
+// release again.
+func (s *liShipper) taskingChanged(release func()) {
+	s.awaitShipping(release)
+	s.reclaimUnreferencedSenders()
+}
+
+// awaitShipping waits until no copy looked up before the call is still to be numbered or
+// enqueued, and runs release, if any, before any copy after it is looked up.
+func (s *liShipper) awaitShipping(release func()) {
+	s.shipping.Lock()
+	defer s.shipping.Unlock()
+
+	if release != nil {
+		release()
+	}
 }
 
 // reclaimUnreferencedSenders closes and drops the delivery client for every address no
@@ -679,7 +720,13 @@ func (s *liShipper) recycle(b []byte) {
 // attributes product by XID alone and discards what it cannot attribute without
 // complaint. Shipping it would look like working interception while delivering
 // nothing usable.
+//
+// It holds the read side of s.shipping throughout, which a tasking change waits on before it
+// is answered (taskingChanged).
 func (s *liShipper) ship(tagged []byte) {
+	s.shipping.RLock()
+	defer s.shipping.RUnlock()
+
 	fseid := binary.LittleEndian.Uint64(tagged[:fseidTagLen])
 
 	task, filter, ok := lookupTrigger(s.tasks, s.enabler, fseid)
@@ -826,14 +873,13 @@ var beforeShipSenders func()
 //
 // **It creates one only for an address a trigger still names**, read under s.mu, which
 // reclaimUnreferencedSenders reads the same answer under. ship takes its destinations from the
-// task it looked up, and the task can be withdrawn between that lookup and this call. The
-// reclamation that withdrawal sets off may already have run by then, and it runs only when the
-// tasking changes, so a client created here for the withdrawn address would keep its worker
-// and its keepalives to a mediation function this element no longer answers for, until some
-// unrelated tasking change. Read under the lock, the two are ordered: either this call sees
-// the address still named and creates the client before the reclamation takes the lock, which
-// then closes it, or it sees the address gone and creates nothing. A shipper with no task
-// store, one built directly in a test, is not checked.
+// task it looked up, and the task can be withdrawn between that lookup and this call: the store
+// changes before the X1 hook runs. The reclamation the withdrawal sets off waits for this copy
+// (taskingChanged) and would close a client created here, but only after the copy had been
+// delivered through it to an address no remaining task names. So a copy finding no client for
+// such an address is not delivered, and no client is created for it. Read under the lock the
+// reclamation reads the same answer under, the check holds whichever of the two runs first. A
+// shipper with no task store, one built directly in a test, is not checked.
 func (s *liShipper) senderFor(addr string) (x2x3.Sender, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
