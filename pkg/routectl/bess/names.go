@@ -12,17 +12,19 @@ import (
 )
 
 // Module names, built in one place. They are the names conf/ports.py and
-// conf/route_control.py use, so the adapter adopts what either left behind.
+// conf/route_control.py create, so the adapter adopts what either left
+// behind. (route_control.py deletes next hops under another name,
+// <iface>RoutesDstMAC<MAC>, which it never creates.)
 
 func routesModule(iface string) string   { return iface + "Routes" }
 func mergeModule(iface string) string    { return iface + "Merge" }
 func badRouteModule(iface string) string { return iface + "bad_route" }
 
 // dstMACPrefix starts the name of every next-hop module on iface.
-func dstMACPrefix(iface string) string { return routesModule(iface) + "DstMAC" }
+func dstMACPrefix(iface string) string { return iface + "DstMAC" }
 
 // dstMACModule names the Update module that sets the destination MAC to mac
-// on iface: <iface>RoutesDstMAC and the MAC as 12 uppercase hex digits.
+// on iface: <iface>DstMAC and the MAC as 12 uppercase hex digits.
 func dstMACModule(iface string, mac net.HardwareAddr) string {
 	return fmt.Sprintf("%s%012X", dstMACPrefix(iface), macValue(mac))
 }

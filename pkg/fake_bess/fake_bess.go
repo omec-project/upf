@@ -20,10 +20,17 @@ type FakeBESS struct {
 
 // NewFakeBESS creates a new fake BESS gRPC server. Its modules can be programmed in the same way
 // as the real BESS and keep track of their state.
+//
+// The gRPC server is made here, not in Serve, so Stop is safe at any time: a
+// Serve after Stop returns grpc.ErrServerStopped.
 func NewFakeBESS() *FakeBESS {
-	return &FakeBESS{
-		service: newFakeBESSService(),
+	b := &FakeBESS{
+		service:    newFakeBESSService(),
+		grpcServer: grpc.NewServer(),
 	}
+	bess_pb.RegisterBESSControlServer(b.grpcServer, b.service)
+
+	return b
 }
 
 // Run starts and runs the BESS gRPC server on the given address. Blocking until Stop is called.
@@ -39,10 +46,6 @@ func (b *FakeBESS) Run(address string) error {
 
 // Serve runs the BESS gRPC server on listener. Blocking until Stop is called.
 func (b *FakeBESS) Serve(listener net.Listener) error {
-	b.grpcServer = grpc.NewServer()
-	bess_pb.RegisterBESSControlServer(b.grpcServer, b.service)
-
-	// Blocking
 	return b.grpcServer.Serve(listener)
 }
 

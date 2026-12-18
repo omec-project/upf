@@ -5,7 +5,7 @@
 // routectl.Datapath over BESS's gRPC API.
 //
 // Each interface has an IPLookup module, <iface>Routes, whose gates lead to
-// one Update module per next hop, <iface>RoutesDstMAC<MAC>, which sets the
+// one Update module per next hop, <iface>DstMAC<MAC>, which sets the
 // destination MAC and leads to <iface>Merge. The drop gate, MaxGates-1,
 // leads to <iface>bad_route. Read reports a route only if its whole path is
 // right, and Apply builds missing paths before it points routes at them.

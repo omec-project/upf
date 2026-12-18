@@ -14,6 +14,7 @@ import (
 	pb "github.com/omec-project/upf-epc/pfcpiface/bess_pb"
 	"github.com/omec-project/upf-epc/pkg/fake_bess"
 	"github.com/omec-project/upf-epc/pkg/routectl"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -72,7 +73,7 @@ func serve(t *testing.T, addr string) *fake_bess.FakeBESS {
 	}
 
 	go func() {
-		if err := f.Serve(lis); err != nil {
+		if err := f.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			t.Errorf("fake bessd: %v", err)
 		}
 	}()
@@ -268,7 +269,7 @@ func upfRoutes() []routectl.Route {
 
 func TestNames(t *testing.T) {
 	name := dstMACModule(acc, macA)
-	if name != "accessRoutesDstMAC02000000000A" {
+	if name != "accessDstMAC02000000000A" {
 		t.Errorf("dstMACModule = %q", name)
 	}
 
@@ -276,7 +277,7 @@ func TestNames(t *testing.T) {
 		t.Errorf("parseDstMACModule(%q) = %v, %v", name, mac, ok)
 	}
 
-	for _, bad := range []string{"coreRoutesDstMAC02000000000A", "accessRoutesDstMAC02000000000", "accessRoutesDstMACXX0000000000", "accessMerge"} {
+	for _, bad := range []string{"coreDstMAC02000000000A", "accessRoutesDstMAC02000000000A", "accessDstMAC02000000000", "accessDstMACXX0000000000", "accessMerge"} {
 		if _, ok := parseDstMACModule(acc, bad); ok {
 			t.Errorf("parseDstMACModule(%q) accepted", bad)
 		}
@@ -598,9 +599,10 @@ func TestApplyWithNothingToDoMakesNoCalls(t *testing.T) {
 }
 
 func TestApplyNeedsARead(t *testing.T) {
-	b := newTestBESS(t)
+	// The check comes before any call, so no bessd is needed.
+	a := New(nil)
 
-	if _, err := b.a.Apply(t.Context(), []routectl.Route{route(acc, "0.0.0.0/0", nil)}, nil); !errors.Is(err, errNoRead) {
+	if _, err := a.Apply(t.Context(), []routectl.Route{route(acc, "0.0.0.0/0", nil)}, nil); !errors.Is(err, errNoRead) {
 		t.Errorf("Apply without a Read: %v", err)
 	}
 }
