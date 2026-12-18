@@ -477,8 +477,12 @@ controller, and the controller can be tested against a fake.
 - **No full resync.** Recovery after a restart or reconnect is an ordinary
   reconcile: only the differences are applied, in one `apply` call. The table
   is never cleared to be rebuilt.
-- **Connection.** One gRPC client. A move of the channel out of READY and back
-  is treated as a possible `bessd` restart: wait until `<if>Routes` exists
+- **Connection.** One gRPC client. A gRPC channel that loses its connection
+  goes to IDLE and connects again only on the next call, so the client asks
+  it to connect whenever it is IDLE, and idle mode is off; otherwise a
+  channel that waits for a reconnect to send its next call never comes
+  back. A move of the channel out of READY and back is treated as a
+  possible `bessd` restart: wait until `<if>Routes` exists
   again ("module not found" is normal while the pod's `postStart` script
   rebuilds the pipeline), then reconcile. The `SIGHUP` that `up4.bess` sends
   after a reload finds the Python controller by its process name, so it will
