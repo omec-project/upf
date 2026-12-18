@@ -44,6 +44,17 @@ type Report struct {
 	// could not be sent.
 	Probed      []NextHop
 	ProbeErrors []error
+	// Durations is how long each step took, for metrics.
+	Durations Durations
+}
+
+// Durations is how long each step of a reconcile took. A step that didn't
+// run took zero.
+type Durations struct {
+	Dump  time.Duration
+	Read  time.Duration
+	Apply time.Duration
+	Probe time.Duration
 }
 
 // Changed reports whether the reconcile found a difference to apply.
@@ -59,7 +70,10 @@ func (r *Report) Changed() bool {
 func (r *Reconciler) Reconcile(ctx context.Context) (*Report, error) {
 	report := &Report{}
 
+	start := time.Now()
 	routes, neighbors, err := r.Kernel.Dump(ctx, r.Ifaces)
+	report.Durations.Dump = time.Since(start)
+
 	if err != nil {
 		return report, fmt.Errorf("dumping the kernel's tables: %w", err)
 	}
@@ -68,9 +82,16 @@ func (r *Reconciler) Reconcile(ctx context.Context) (*Report, error) {
 
 	// The probes don't depend on the datapath, so they go out even if
 	// reading or changing it fails.
-	defer r.probe(ctx, report)
+	defer func() {
+		probeStart := time.Now()
+		r.probe(ctx, report)
+		report.Durations.Probe = time.Since(probeStart)
+	}()
 
+	start = time.Now()
 	report.Applied, report.Broken, err = r.Datapath.Read(ctx, r.Ifaces)
+	report.Durations.Read = time.Since(start)
+
 	if err != nil {
 		return report, fmt.Errorf("reading the datapath: %w", err)
 	}
@@ -79,7 +100,10 @@ func (r *Reconciler) Reconcile(ctx context.Context) (*Report, error) {
 
 	// Apply is called even with no routes to change, so the datapath can
 	// finish what its Read found, such as removing modules nothing uses.
+	start = time.Now()
 	report.Result, err = r.Datapath.Apply(ctx, report.Set, report.Remove)
+	report.Durations.Apply = time.Since(start)
+
 	if err != nil {
 		return report, fmt.Errorf("applying %d routes and removing %d: %w", len(report.Set), len(report.Remove), err)
 	}

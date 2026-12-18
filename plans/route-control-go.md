@@ -506,9 +506,13 @@ slow path, with DPDK.
   leaves by whichever interface the kernel's routing picks, so when the same
   gateway address is on both interfaces, every probe would leave by one of
   them and the other neighbor would never resolve. The probe sets the
-  outgoing interface explicitly (`IP_PKTINFO` with the interface index, or
-  `SO_BINDTODEVICE`). PR 4 settles which, and what capability it needs in
-  the container.
+  outgoing interface explicitly, per datagram, with `IP_PKTINFO` and the
+  interface index (settled in PR 4). Unlike `SO_BINDTODEVICE`, it needs no
+  capability in the container. The socket is also `SO_DONTROUTE`, so the
+  probe goes to the gateway on that link instead of following the
+  interface's routes: a gateway outside the interface's subnet, reachable
+  through an `onlink` route, would otherwise be sent to the default gateway
+  and never resolved.
 - **One rule decides what to probe:** each reconcile ends by probing every
   next hop a route needs, resolved or not, unless its entry is PERMANENT or
   NOARP (the kernel does not check those) or it was probed within the last
@@ -533,13 +537,16 @@ do; it leaves the chart only after an image with the probe is pinned.
 ### 6. One config, visible state
 
 - The controller takes the agent's flags for both inputs: `-config` for
-  `upf.jsonc`, from which it reads the interface names, and `-bess` for the
-  `bessd` address (default `localhost:10514`).
-- It serves the last reconcile over HTTP: desired, applied, unresolved and
-  multipath routes, the difference it found and applied, and recent errors.
-  It exports Prometheus counters and timings for reconciles, reconciles that
-  found a difference, refused operations, and the duration of each step, and
-  gauges of unresolved and multipath routes.
+  `upf.jsonc`, from which it reads the interface names and log level, and
+  `-bess` for the `bessd` address (default `localhost:10514`).
+- It serves the last reconcile over HTTP, on `/status`: desired, applied,
+  unresolved and multipath routes, the difference it found and applied, and
+  recent errors. It exports Prometheus counters and timings on `/metrics`,
+  on the same port: reconciles by result, reconciles that found a
+  difference, refused operations, probes that could not be sent, and the
+  duration of each step, and gauges of unresolved and multipath routes.
+  The port is set with `-http` (default `:8081`; the agent's is 8080, and
+  the two containers share the pod's network).
 
 ### Performance
 
@@ -568,8 +575,9 @@ per attached network.
   - *A very large routing table,* such as a full Internet table in the main
     table. The kernel walks the whole table to filter it, so each dump would
     cost much more. This design does not target such a host.
-- **Measured in PR 4:** the time of each step, on the upf-testbed, with the
-  full 512 neighbors on an attached network.
+- **Measured in validation:** the time of each step, on the upf-testbed,
+  with the full 512 neighbors on an attached network, from the timings of
+  each step PR 4 exports.
 
 ### Placement
 
@@ -712,8 +720,11 @@ this plan replaces alive as a second code path.
    long routes are missing after a pipeline reload with no `bessd` restart;
    if that is too long, `up4.bess` could signal the controller at the end of
    a reload, as it signals the Python today, and the signal would only
-   schedule a reconcile.
+   schedule a reconcile. PR 4 starts with 100 ms, 30 s and 3 s, and backs
+   off from 100 ms to 5 s after a failed reconcile; validation confirms or
+   tunes them.
 5. **The status port** for the HTTP state, and whether metrics share it.
+   PR 4 serves both on one port, `:8081` by default (section 6).
 6. **Rollback.** The Go controller adopts the Python's state, but the Python
    does not adopt the Go controller's (that is one of its bugs). Rolling back
    from Go to Python therefore needs a `bessd` restart. Is that acceptable, or
