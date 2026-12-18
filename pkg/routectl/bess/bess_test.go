@@ -477,6 +477,33 @@ func TestRemovesAnUnconnectedNextHop(t *testing.T) {
 	}
 }
 
+// A module that can't be destroyed is reported apart from any route, the
+// reconcile asks to be retried, and the next one destroys it.
+func TestAFailedCleanupIsReportedAndRetried(t *testing.T) {
+	b := newTestBESS(t)
+	orphan := dstMACModule(core, macB)
+	b.create(t, orphan, macB)
+
+	b.fake.InjectFault(fake_bess.Fault{Method: fake_bess.MethodDestroyModule, Module: orphan})
+
+	report := b.reconcile(t, upfKernel())
+	if len(report.Result.Errors) != 1 || len(report.Result.Failed) != 0 || !report.NeedsRetry() {
+		t.Fatalf("result %v, retry %v; want one error and a retry", report.Result, report.NeedsRetry())
+	}
+
+	if !b.exists(orphan) {
+		t.Fatalf("%s was destroyed despite the refusal", orphan)
+	}
+
+	if report := b.reconcile(t, upfKernel()); report.NeedsRetry() {
+		t.Errorf("retry failed: %v", report.Result)
+	}
+
+	if b.exists(orphan) {
+		t.Errorf("%s survived the retry", orphan)
+	}
+}
+
 // A module a batch has just emptied is destroyed only once a Read confirms
 // that nothing uses it.
 func TestAnEmptiedNextHopWaitsForTheNextRead(t *testing.T) {
@@ -549,10 +576,17 @@ func TestAFailedApplyFailsOnlyItsInterface(t *testing.T) {
 
 	report := b.reconcile(t, upfKernel())
 
+	var failed []routectl.RouteKey
 	for _, f := range report.Result.Failed {
-		if f.Iface != acc {
-			t.Errorf("failed %v; want only access routes", f)
-		}
+		failed = append(failed, f.RouteKey)
+	}
+
+	slices.SortFunc(failed, compareKeys)
+
+	// The access route to set was in the lost call; the access default is
+	// already on the drop gate, and nothing on core was in it.
+	if want := []routectl.RouteKey{key(acc, "192.168.0.0/16")}; !slices.Equal(failed, want) {
+		t.Errorf("failed %v; want %v", failed, want)
 	}
 
 	routes, _ := b.read(t)
