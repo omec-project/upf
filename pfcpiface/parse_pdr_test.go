@@ -58,6 +58,8 @@ func Test_parsePDR(t *testing.T) {
 				tunnelTEIDMask:   0xffffffff,
 				farID:            farID,
 				qerIDList:        []uint32{qerID},
+				hasQERIDs:        true,
+				given:            pdrIEs{precedence: true, pdi: true, outerHeaderRemoval: true, farID: true},
 				needDecap:        0x1, // OuterHeaderRemoval IE is present for uplink PDRs
 			},
 			description: "Valid Uplink Create PDR input",
@@ -81,6 +83,8 @@ func Test_parsePDR(t *testing.T) {
 				srcIfaceMask: 0xff,
 				ueAddress:    ip2int(UEAddress),
 				qerIDList:    []uint32{qerID},
+				hasQERIDs:    true,
+				given:        pdrIEs{precedence: true, pdi: true, farID: true},
 				appFilter: applicationFilter{
 					dstIPMask: math.MaxUint32,
 					dstIP:     ip2int(UEAddress),
@@ -107,6 +111,8 @@ func Test_parsePDR(t *testing.T) {
 				srcIfaceMask: 0xff,
 				ueAddress:    ip2int(UEAddress),
 				qerIDList:    []uint32{qerID},
+				hasQERIDs:    true,
+				given:        pdrIEs{precedence: true, pdi: true, outerHeaderRemoval: true, farID: true},
 				appFilter: applicationFilter{
 					dstIPMask: math.MaxUint32,
 					dstIP:     ip2int(UEAddress),
@@ -142,6 +148,8 @@ func Test_parsePDR(t *testing.T) {
 				tunnelTEIDMask:   0xffffffff,
 				farID:            farID,
 				qerIDList:        []uint32{qerID},
+				hasQERIDs:        true,
+				given:            pdrIEs{precedence: true, pdi: true, outerHeaderRemoval: true, farID: true},
 				needDecap:        0x1,
 				networkInstance:  testNetInstance(),
 			},
@@ -213,6 +221,116 @@ func TestParsePDRShouldError(t *testing.T) {
 
 			if !reflect.DeepEqual(mockPDR, scenario.expected) {
 				t.Errorf("expected %+v, got %+v", scenario.expected, mockPDR)
+			}
+		})
+	}
+}
+
+// An Update PDR carries Precedence, PDI, Outer Header Removal and FAR ID only when they
+// change (TS 29.244 clause 7.5.4.2), so one that carries only the PDR ID parses, and says
+// it gave none of them.
+func TestParsePDRAcceptsAnUpdatePDRCarryingOnlyItsID(t *testing.T) {
+	var p pdr
+	if err := p.parsePDR(ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID)), 100, map[string]appPFD{}, nil); err != nil {
+		t.Fatalf("an Update PDR carrying only its PDR ID was refused: %v", err)
+	}
+
+	if p.pdrID != downlinkPDRID {
+		t.Fatalf("parsed PDR ID %d, expected %d", p.pdrID, downlinkPDRID)
+	}
+
+	if p.given != (pdrIEs{}) {
+		t.Fatalf("the update gives %+v, expected none of the IEs it left out", p.given)
+	}
+}
+
+// A QER ID with a length of 0 in an Update PDR asks to stop applying QERs to the PDR
+// (TS 29.244 clause 5.6.3): the update gives the PDR's QER list, and it is empty.
+func TestParsePDRReadsAnEmptyQERIDInAnUpdateAsNoQERs(t *testing.T) {
+	var p pdr
+	if err := p.parsePDR(ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID), ie.New(ie.QERID, nil)),
+		100, map[string]appPFD{}, nil); err != nil {
+		t.Fatalf("an Update PDR with a QER ID of length 0 was refused: %v", err)
+	}
+
+	if !p.hasQERIDs || len(p.qerIDList) != 0 {
+		t.Fatalf("expected an empty QER list that is given, got hasQERIDs=%v %v", p.hasQERIDs, p.qerIDList)
+	}
+
+	s := PFCPSession{pdrs: []pdr{{pdrID: downlinkPDRID, qerIDList: []uint32{applicationQERID}, hasQERIDs: true}}}
+	if err := s.UpdatePDR(p); err != nil {
+		t.Fatalf("UpdatePDR: %v", err)
+	}
+
+	if got := s.pdrs[0].qerIDList; len(got) != 0 {
+		t.Fatalf("the PDR still applies QERs %v after an update that stopped them", got)
+	}
+}
+
+// A request whose Outer Header Removal or QER ID does not decode is refused with
+// "Mandatory IE incorrect" naming that IE (TS 29.244 clause 7.6.8), in a Create PDR and
+// an Update PDR alike. A QER ID of length 0 is malformed in a Create PDR: only an
+// Update PDR gives that length a meaning (clause 5.6.3).
+func TestParsePDRRefusesAnIEThatDoesNotDecode(t *testing.T) {
+	pdi := ie.NewPDI(
+		ie.NewSourceInterface(ie.SrcInterfaceCore),
+		ie.NewUEIPAddress(0x2, "10.0.1.1", "", 0, 0),
+	)
+	create := func(extra ...*ie.IE) *ie.IE {
+		return ie.NewCreatePDR(append([]*ie.IE{
+			ie.NewPDRID(downlinkPDRID), ie.NewPrecedence(0), pdi, ie.NewFARID(downlinkFARID),
+		}, extra...)...)
+	}
+	update := func(extra ...*ie.IE) *ie.IE {
+		return ie.NewUpdatePDR(append([]*ie.IE{ie.NewPDRID(downlinkPDRID)}, extra...)...)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		input  *ie.IE
+		ieType uint16
+	}{
+		{"Create PDR, empty Outer Header Removal", create(ie.New(ie.OuterHeaderRemoval, nil)), ie.OuterHeaderRemoval},
+		{"Update PDR, empty Outer Header Removal", update(ie.New(ie.OuterHeaderRemoval, nil)), ie.OuterHeaderRemoval},
+		{"Create PDR, short QER ID", create(ie.New(ie.QERID, []byte{1})), ie.QERID},
+		{"Update PDR, short QER ID", update(ie.New(ie.QERID, []byte{1})), ie.QERID},
+		{"Create PDR, empty QER ID", create(ie.New(ie.QERID, nil)), ie.QERID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p pdr
+
+			err := p.parsePDR(tc.input, 100, map[string]appPFD{}, nil)
+			if err == nil {
+				t.Fatal("the PDR was accepted")
+			}
+
+			if cause := refusalCause(err); cause != ie.CauseMandatoryIEIncorrect {
+				t.Fatalf("refused with cause %d (%v), expected Mandatory IE incorrect", cause, err)
+			}
+
+			assertOffendingIE(t, offendingIE(err), tc.ieType)
+		})
+	}
+}
+
+// A Create PDR has to carry Precedence and PDI (TS 29.244 clause 7.5.2.2), and a FAR ID
+// in this UPF, which has no predefined rules or MARs: what an Update PDR may leave out a
+// Create PDR may not.
+func TestParsePDRRefusesACreatePDRMissingACoreIE(t *testing.T) {
+	pdi := ie.NewPDI(
+		ie.NewSourceInterface(ie.SrcInterfaceCore),
+		ie.NewUEIPAddress(0x2, "10.0.1.1", "", 0, 0),
+	)
+
+	for name, ies := range map[string][]*ie.IE{
+		"Precedence": {ie.NewPDRID(downlinkPDRID), pdi, ie.NewFARID(downlinkFARID)},
+		"PDI":        {ie.NewPDRID(downlinkPDRID), ie.NewPrecedence(0), ie.NewFARID(downlinkFARID)},
+		"FAR ID":     {ie.NewPDRID(downlinkPDRID), ie.NewPrecedence(0), pdi},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var p pdr
+			if err := p.parsePDR(ie.NewCreatePDR(ies...), 100, map[string]appPFD{}, nil); err == nil {
+				t.Fatalf("a Create PDR without %s was accepted", name)
 			}
 		})
 	}

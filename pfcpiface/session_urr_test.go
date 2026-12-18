@@ -105,6 +105,32 @@ func TestUpdatePDRKeepsTheURRsOfAPDRWhenItCarriesNone(t *testing.T) {
 	}
 }
 
+// An Update PDR carries QER IDs only to change them (TS 29.244 clause 7.5.4.2). One that
+// carries none leaves the PDR applying the QERs it had; one that carries some replaces
+// the whole list.
+func TestUpdatePDRKeepsTheQERsOfAPDRWhenItCarriesNone(t *testing.T) {
+	var s PFCPSession
+
+	s.CreatePDR(pdr{pdrID: downlinkPDRID, qerIDList: []uint32{applicationQERID, sessionQERID}, hasQERIDs: true})
+
+	if err := s.UpdatePDR(pdr{pdrID: downlinkPDRID, precedence: modifiedPrecedence}); err != nil {
+		t.Fatalf("UpdatePDR: %v", err)
+	}
+
+	if got, want := s.pdrs[0].qerIDList, []uint32{applicationQERID, sessionQERID}; !slices.Equal(got, want) {
+		t.Fatalf("the PDR's QERs became %v, expected %v", got, want)
+	}
+
+	err := s.UpdatePDR(pdr{pdrID: downlinkPDRID, qerIDList: []uint32{sessionQERID}, hasQERIDs: true})
+	if err != nil {
+		t.Fatalf("UpdatePDR: %v", err)
+	}
+
+	if got, want := s.pdrs[0].qerIDList, []uint32{sessionQERID}; !slices.Equal(got, want) {
+		t.Fatalf("the PDR's QERs became %v, expected %v", got, want)
+	}
+}
+
 // reportingConn is a connection whose UPF reports usage.
 func reportingConn(t *testing.T) *PFCPConn {
 	t.Helper()
