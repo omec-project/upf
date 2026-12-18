@@ -10,7 +10,7 @@ import (
 	"os"
 
 	"github.com/omec-project/upf-epc/logger"
-	"github.com/omec-project/upf-epc/pkg/utils"
+	"github.com/tailscale/hujson"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -36,8 +36,13 @@ func loadConfig(path string) ([]string, error) {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
 
+	data, err = hujson.Standardize(data)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+
 	conf := config{LogLevel: zapcore.InfoLevel}
-	if err := json.Unmarshal([]byte(utils.StripJSONComments(string(data))), &conf); err != nil {
+	if err := json.Unmarshal(data, &conf); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
 
