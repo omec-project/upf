@@ -43,9 +43,35 @@ func (s *PFCPSession) CreatePDR(p pdr) {
 
 // UpdatePDR updates existing pdr in the session. An update of a PDR the session does not
 // hold is a ruleNotFound.
+//
+// An Update PDR carries Outer Header Removal, Precedence, PDI and FAR ID only when they
+// change, a PDI that replaces the stored one whole, and QER IDs and URR IDs only when the
+// PDR's list changes, then the whole list (TS 29.244 clause 7.5.4.2). Each one the update
+// leaves out keeps the PDR's own. Dropping the QERs, for one, would write the PDR to the
+// datapath with no QER ID, and its packets would miss the application QER table.
 func (s *PFCPSession) UpdatePDR(p pdr) error {
 	for idx, v := range s.pdrs {
 		if v.pdrID == p.pdrID {
+			if !p.given.precedence {
+				p.precedence = v.precedence
+			}
+
+			if !p.given.pdi {
+				p.keepPDIOf(v)
+			}
+
+			if !p.given.outerHeaderRemoval {
+				p.needDecap = v.needDecap
+			}
+
+			if !p.given.farID {
+				p.farID = v.farID
+			}
+
+			if !p.hasQERIDs {
+				p.qerIDList = v.qerIDList
+			}
+
 			if !p.hasURRIDs {
 				p.urrIDList = v.urrIDList
 			}
@@ -57,6 +83,20 @@ func (s *PFCPSession) UpdatePDR(p pdr) error {
 	}
 
 	return &ruleNotFound{ruleType: ie.RuleIDTypePDR, ruleID: p.pdrID}
+}
+
+// keepPDIOf sets every field of p that its PDI sets to the value v has, for an update
+// that left the PDI out. A field the PDI parse gains has to be copied here too.
+func (p *pdr) keepPDIOf(v pdr) {
+	p.UPAllocateFteid = v.UPAllocateFteid
+	p.srcIface, p.srcIfaceMask = v.srcIface, v.srcIfaceMask
+	p.tunnelIP4Dst, p.tunnelIP4DstMask = v.tunnelIP4Dst, v.tunnelIP4DstMask
+	p.tunnelTEID, p.tunnelTEIDMask = v.tunnelTEID, v.tunnelTEIDMask
+	p.ueAddress = v.ueAddress
+	p.allocIPFlag = v.allocIPFlag
+	p.appFilter = v.appFilter
+	p.networkInstance = v.networkInstance
+	p.chooseID, p.hasChooseID = v.chooseID, v.hasChooseID
 }
 
 // RemovePDR removes pdr from existing list of PDRs in the session. A removal of a PDR the

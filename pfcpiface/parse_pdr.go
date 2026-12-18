@@ -207,7 +207,12 @@ type portRangeTernaryCartesianProduct struct {
 // errPDRNotProgrammable is a PDR the datapath cannot program as provisioned.
 var errPDRNotProgrammable = errors.New("PDR cannot be programmed into the datapath")
 
-// pdrNotProgrammable is a PDR whose match the datapath cannot express. The message is
+// errPDRWithoutQER is an Update PDR that stops applying every QER to its PDR. The
+// datapath has no path for such a PDR: the PDR's first QER ID keys the application QER
+// table, and a packet that misses it is dropped (conf/up4.bess, appQERLookup).
+var errPDRWithoutQER = errors.New("the datapath forwards a PDR only through an application QER")
+
+// pdrNotProgrammable is a PDR whose match or QoS the datapath cannot express. The message is
 // refused with "Rule creation/modification Failure" and the PDR as the Failed Rule ID
 // (clauses 6.3.2.3, 6.3.3.3 and 8.2.1), as a URR this UPF does not act on is.
 type pdrNotProgrammable struct {
@@ -312,6 +317,16 @@ type applicationFilter struct {
 	protoMask uint8
 }
 
+// pdrIEs says which of the Precedence, PDI, Outer Header Removal and FAR ID IEs a PDR was
+// parsed with. PFCPSession.UpdatePDR keeps the PDR's own value of each that an Update PDR
+// left out; a rule parsed from a Create PDR has them all.
+type pdrIEs struct {
+	precedence         bool
+	pdi                bool
+	outerHeaderRemoval bool
+	farID              bool
+}
+
 type pdr struct {
 	UPAllocateFteid bool
 	srcIface        uint8
@@ -335,9 +350,18 @@ type pdr struct {
 	fseidIP     uint32
 	ctrID       uint32
 	farID       uint32
-	qerIDList   []uint32
 	needDecap   uint8
 	allocIPFlag bool
+
+	// qerIDList is the QERs applied to this PDR's traffic. hasQERIDs says whether the
+	// message the PDR was parsed from carried any: an Update PDR carries the list only
+	// when it changes (TS 29.244 clause 7.5.4.2).
+	qerIDList []uint32
+	hasQERIDs bool
+
+	// given records which of the IEs an Update PDR may leave out the message the PDR was
+	// parsed from carried (TS 29.244 clause 7.5.4.2).
+	given pdrIEs
 
 	// urrIDList is the URRs that measure this PDR's traffic. hasURRIDs says whether the
 	// message the PDR was parsed from carried any: an Update PDR carries the list only
@@ -751,13 +775,25 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 
 	for _, x := range ies {
 		if x.Type == ie.QERID {
+			// A QER ID with a length of 0 in an Update PDR asks to stop applying QERs to
+			// the PDR (TS 29.244 clause 5.6.3): the PDR's list is given, and empty, which
+			// is refused below. An Update PDR that names no QER ID keeps the QERs the PDR
+			// has.
+			if len(x.Payload) == 0 && ie1.Type == ie.UpdatePDR {
+				p.hasQERIDs = true
+				continue
+			}
+
+			// Any other QER ID that does not decode refuses the request (clause 7.6.8):
+			// skipped, it would leave the PDR without a QER the control plane applied.
 			qerID, errRead := x.QERID()
 			if errRead != nil {
-				p.log().Errorln("qerID read failed")
-				continue
-			} else {
-				p.qerIDList = append(p.qerIDList, qerID)
+				p.log().Errorf("PDR %d QER ID could not be read: %v", pdrID, errRead)
+				return errIncorrectIE(ie.QERID, errRead)
 			}
+
+			p.qerIDList = append(p.qerIDList, qerID)
+			p.hasQERIDs = true
 		}
 
 		if x.Type == ie.URRID {
@@ -791,15 +827,33 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 		p.log().Errorln("could not read QER ID!")
 	}*/
 
+	// Refused rather than acknowledged with its traffic dropped, as any rule the datapath
+	// cannot program is. A Create PDR naming no QER meets the same miss but is still
+	// accepted, as it was before: refusing it would change what a control plane that
+	// sends PDRs without QERs is answered today.
+	if ie1.Type == ie.UpdatePDR && p.hasQERIDs && len(p.qerIDList) == 0 {
+		p.log().Errorf("PDR %d: an Update PDR stopping every QER is refused: %v", pdrID, errPDRWithoutQER)
+		return &pdrNotProgrammable{pdrID: pdrID, err: errPDRWithoutQER}
+	}
+
 	p.precedence = precedence
 	p.pdrID = uint32(pdrID)
-	p.farID = farID // farID currently not being set <--- FIXIT/TODO/XXX
+	p.farID = farID
 	/*p.qerID = qerID*/
 	p.needDecap = outerHeaderRemoval
 
 	return nil
 }
 
+// parseCorePDRFields reads a PDR's ID, Precedence, PDI, Outer Header Removal and FAR ID,
+// and records in p.given which of the last four the rule carried.
+//
+// A Create PDR has to carry Precedence and PDI (TS 29.244 clause 7.5.2.2), and a FAR ID,
+// which this UPF does without predefined rules or MARs. An Update PDR carries each of
+// the four only when it changes (clause 7.5.4.2), so one it leaves out is not an error:
+// PFCPSession.UpdatePDR keeps the PDR's own value of it. A Create PDR without Outer
+// Header Removal removes no header, which is a value of its own, so a Create PDR gives
+// all four.
 func (p *pdr) parseCorePDRFields(
 	ie1 *ie.IE,
 	appPFDs map[string]appPFD,
@@ -812,40 +866,74 @@ func (p *pdr) parseCorePDRFields(
 		return 0, 0, 0, 0, err
 	}
 
+	update := ie1.Type == ie.UpdatePDR
+	// leftOut reports whether err says an Update PDR does not carry the IE read.
+	leftOut := func(err error) bool { return update && errors.Is(err, ie.ErrIENotFound) }
+
 	precedence, err := ie1.Precedence()
-	if err != nil {
+	switch {
+	case err == nil:
+		p.given.precedence = true
+	case leftOut(err):
+	default:
 		p.log().Errorln("could not read Precedence!")
 		return 0, 0, 0, 0, err
 	}
 
 	pdi, err := ie1.PDI()
-	if err != nil {
+	switch {
+	case err == nil:
+		p.given.pdi = true
+	case leftOut(err):
+	default:
 		p.log().Errorln("could not read PDI!")
 		return 0, 0, 0, 0, err
 	}
 
+	// An Outer Header Removal that does not decode refuses the request (clause 7.6.8):
+	// ignored, it would leave the PDR removing a header the control plane did not ask
+	// it to, or not removing one it did.
 	res, err := ie1.OuterHeaderRemovalDescription()
-	if res == 0 && err == nil { // 0 == GTP-U/UDP/IPv4
-		outerHeaderRemoval = 1
+	switch {
+	case err == nil:
+		p.given.outerHeaderRemoval = true
+
+		if res == 0 { // 0 == GTP-U/UDP/IPv4
+			outerHeaderRemoval = 1
+		}
+	case leftOut(err):
+	case errors.Is(err, ie.ErrIENotFound):
+		p.given.outerHeaderRemoval = true
+	default:
+		p.log().Errorf("PDR %d Outer Header Removal could not be read: %v", pdrID, err)
+		return 0, 0, 0, 0, errIncorrectIE(ie.OuterHeaderRemoval, err)
 	}
 
-	err = p.parsePDI(pdi, appPFDs, ippool)
-	if err != nil && !errors.Is(err, errBadFilterDesc) {
-		return 0, 0, 0, 0, err
-	}
+	if p.given.pdi {
+		err = p.parsePDI(pdi, appPFDs, ippool)
+		if err != nil && !errors.Is(err, errBadFilterDesc) {
+			return 0, 0, 0, 0, err
+		}
 
-	// The datapath matches ports as ternary rules, and expands a port range into several
-	// of them only on one side. Refused here, a PDR it cannot expand never reaches the
-	// datapath: refused there, its add fails and so does every delete that names it --
-	// which keeps the message's rollback from being confirmed, and with it the UE address.
-	if _, err = CreatePortRangeCartesianProduct(p.appFilter.srcPortRange, p.appFilter.dstPortRange); err != nil {
-		return 0, 0, 0, 0, &pdrNotProgrammable{pdrID: pdrID, err: err}
+		// The datapath matches ports as ternary rules, and expands a port range into
+		// several of them only on one side. Refused here, a PDR it cannot expand never
+		// reaches the datapath: refused there, its add fails and so does every delete that
+		// names it -- which keeps the message's rollback from being confirmed, and with it
+		// the UE address.
+		if _, err = CreatePortRangeCartesianProduct(p.appFilter.srcPortRange, p.appFilter.dstPortRange); err != nil {
+			return 0, 0, 0, 0, &pdrNotProgrammable{pdrID: pdrID, err: err}
+		}
 	}
 
 	farID, err := ie1.FARID()
-	if err != nil {
+	switch {
+	case err == nil:
+		p.given.farID = true
+	case leftOut(err):
+	default:
 		p.log().Errorln("could not read FAR ID!")
 		return 0, 0, 0, 0, err
 	}
+
 	return pdrID, precedence, farID, outerHeaderRemoval, nil
 }

@@ -298,6 +298,252 @@ func TestARefusedModificationDoesNotReorderAStoredQERList(t *testing.T) {
 	}
 }
 
+// TestAnUpdatePDRWithoutQERIDsKeepsThePDRsQERs: an Update PDR carries QER IDs only when
+// the PDR's QERs change (TS 29.244 clause 7.5.4.2). A control plane that restates the
+// downlink PDR without them once the access tunnel is known, as free5GC does, leaves the
+// PDR applying the QERs it had. Losing them wrote the PDR with QER ID 0, and every
+// downlink packet missed the application QER table (omec-project/upf#873).
+func TestAnUpdatePDRWithoutQERIDsKeepsThePDRsQERs(t *testing.T) {
+	dp := &recordingDP{}
+	pConn := establishingConn(t, nil)
+	pConn.upf.Datapath = dp
+
+	localSEID := establishStaticSession(t, pConn,
+		corePDR(downlinkPDRID, firstUEAddress,
+			ie.NewQERID(applicationQERID), ie.NewQERID(sessionQERID)),
+		downlinkFAR(),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+		ie.NewCreateQER(ie.NewQERID(sessionQERID), openGates(), ie.NewMBR(higherMBR, higherMBR)),
+	)
+
+	dp.calls = nil
+
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
+		0, 0, localSEID, nextTestSeq(), 0,
+		ie.NewUpdatePDR(
+			ie.NewPDRID(downlinkPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceCore),
+				ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+			),
+			ie.NewFARID(downlinkFARID),
+		)))
+	if err != nil {
+		t.Fatalf("modification refused: %v", err)
+	}
+
+	smres, ok := rsp.(*message.SessionModificationResponse)
+	if !ok {
+		t.Fatalf("expected a Session Modification Response, got %T", rsp)
+	}
+
+	assertAccepted(t, smres.Cause, "modification")
+
+	want := []uint32{applicationQERID, sessionQERID}
+	if got := storedSession(t, pConn, localSEID).pdrs[0].qerIDList; !slices.Equal(got, want) {
+		t.Fatalf("the stored PDR's QER list is %v after an Update PDR that named no QER, "+
+			"expected %v", got, want)
+	}
+
+	var written []pdr
+	for _, c := range dp.calls {
+		if c.method == upfMsgTypeMod {
+			written = append(written, c.updated.pdrs...)
+		}
+	}
+
+	if len(written) != 1 {
+		t.Fatalf("the modification wrote %d PDRs, expected the 1 it updated: %v", len(written), written)
+	}
+
+	if got := firstQERID(written[0]); got != applicationQERID {
+		t.Fatalf("the updated PDR was written with QER ID %d, expected the application QER %d: "+
+			"its packets would miss the application QER table", got, applicationQERID)
+	}
+}
+
+// TestAnUpdatePDRWithAnIEThatDoesNotDecodeIsRefused: a modification whose Update PDR
+// carries an Outer Header Removal or a QER ID that does not decode is refused with
+// "Mandatory IE incorrect" naming that IE (TS 29.244 clause 7.6.8), and the session keeps
+// the PDR as it was.
+func TestAnUpdatePDRWithAnIEThatDoesNotDecodeIsRefused(t *testing.T) {
+	for name, bad := range map[string]*ie.IE{
+		"Outer Header Removal": ie.New(ie.OuterHeaderRemoval, nil),
+		"QER ID":               ie.New(ie.QERID, []byte{1}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pConn := establishingConn(t, nil)
+			localSEID := establishStaticSession(t, pConn,
+				corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),
+				downlinkFAR(),
+				ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+			)
+
+			rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
+				0, 0, localSEID, nextTestSeq(), 0,
+				ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID), ie.NewPrecedence(modifiedPrecedence), bad)))
+			if err == nil {
+				t.Fatal("the modification was accepted")
+			}
+
+			smres, ok := rsp.(*message.SessionModificationResponse)
+			if !ok {
+				t.Fatalf("expected a Session Modification Response, got %T", rsp)
+			}
+
+			if smres.Cause == nil {
+				t.Fatal("the rejection carries no Cause IE")
+			}
+
+			if cause, err := smres.Cause.Cause(); err != nil || cause != ie.CauseMandatoryIEIncorrect {
+				t.Fatalf("the modification was refused with cause %d (%v), expected Mandatory IE incorrect",
+					cause, err)
+			}
+
+			assertOffendingIE(t, smres.OffendingIE, bad.Type)
+
+			p := storedSession(t, pConn, localSEID).pdrs[0]
+			if p.precedence != establishedPrecedence || !slices.Equal(p.qerIDList, []uint32{applicationQERID}) {
+				t.Fatalf("the stored PDR is %v after a refused modification, expected it unchanged", p)
+			}
+		})
+	}
+}
+
+// TestAnUpdatePDRStoppingEveryQERIsRefused: a QER ID with a length of 0 asks the UPF to
+// stop applying QERs to the PDR (TS 29.244 clause 5.6.3), but the datapath drops a PDR's
+// packets without an application QER. The modification is refused with "Rule
+// creation/modification Failure" naming the PDR, and the PDR keeps its QERs, rather than
+// the UPF acknowledging an update whose traffic it then drops.
+func TestAnUpdatePDRStoppingEveryQERIsRefused(t *testing.T) {
+	pConn := establishingConn(t, nil)
+	localSEID := establishStaticSession(t, pConn,
+		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),
+		downlinkFAR(),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+	)
+
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
+		0, 0, localSEID, nextTestSeq(), 0,
+		ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID), ie.New(ie.QERID, nil))))
+	if !errors.Is(err, errPDRNotProgrammable) {
+		t.Fatalf("the modification was answered with %v, expected a refusal of the PDR", err)
+	}
+
+	smres, ok := rsp.(*message.SessionModificationResponse)
+	if !ok {
+		t.Fatalf("expected a Session Modification Response, got %T", rsp)
+	}
+
+	if smres.Cause == nil {
+		t.Fatal("the rejection carries no Cause IE")
+	}
+
+	if cause, err := smres.Cause.Cause(); err != nil || cause != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("the modification was refused with cause %d (%v), expected %d",
+			cause, err, ie.CauseRuleCreationModificationFailure)
+	}
+
+	if smres.FailedRuleID == nil {
+		t.Fatal("the rejection carries no Failed Rule ID")
+	}
+
+	if typ, err := smres.FailedRuleID.RuleIDType(); err != nil || typ != ie.RuleIDTypePDR {
+		t.Fatalf("the Failed Rule ID has type %d (%v), expected a PDR", typ, err)
+	}
+
+	if id, err := smres.FailedRuleID.FailedRuleID(); err != nil || id != downlinkPDRID {
+		t.Fatalf("the Failed Rule ID is %d (%v), expected %d", id, err, downlinkPDRID)
+	}
+
+	want := []uint32{applicationQERID}
+	if got := storedSession(t, pConn, localSEID).pdrs[0].qerIDList; !slices.Equal(got, want) {
+		t.Fatalf("the stored PDR applies QERs %v after a refused update, expected %v", got, want)
+	}
+}
+
+// TestAnUpdatePDRKeepsWhatItLeavesOut: an Update PDR carries Outer Header Removal, PDI and
+// FAR ID only when they change (TS 29.244 clause 7.5.4.2). One that changes only the
+// precedence of an uplink PDR leaves it matching the tunnel it did, removing the GTP-U
+// header, and forwarding by the FAR it had -- in the session and in the datapath.
+func TestAnUpdatePDRKeepsWhatItLeavesOut(t *testing.T) {
+	const (
+		uplinkPDRID = downlinkPDRID + 10
+		uplinkTEID  = 0x1001
+	)
+
+	dp := &recordingDP{}
+	pConn := establishingConn(t, nil)
+	pConn.upf.Datapath = dp
+
+	localSEID := establishStaticSession(t, pConn,
+		ie.NewCreatePDR(
+			ie.NewPDRID(uplinkPDRID),
+			ie.NewPrecedence(establishedPrecedence),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewFTEID(0x01, uplinkTEID, net.ParseIP("10.76.0.2"), nil, 0),
+				ie.NewUEIPAddress(0x2, firstUEAddress, "", 0, 0),
+			),
+			ie.NewOuterHeaderRemoval(0, 0),
+			ie.NewFARID(downlinkFARID),
+			ie.NewQERID(applicationQERID),
+		),
+		downlinkFAR(),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+	)
+
+	established := storedSession(t, pConn, localSEID).pdrs[0]
+	if established.needDecap != 1 || established.tunnelTEID != uplinkTEID {
+		t.Fatalf("the established PDR is %v, expected one that removes the header of TEID %#x; "+
+			"this test asserts nothing", established, uplinkTEID)
+	}
+
+	dp.calls = nil
+
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
+		0, 0, localSEID, nextTestSeq(), 0,
+		ie.NewUpdatePDR(ie.NewPDRID(uplinkPDRID), ie.NewPrecedence(modifiedPrecedence))))
+	if err != nil {
+		t.Fatalf("modification refused: %v", err)
+	}
+
+	smres, ok := rsp.(*message.SessionModificationResponse)
+	if !ok {
+		t.Fatalf("expected a Session Modification Response, got %T", rsp)
+	}
+
+	assertAccepted(t, smres.Cause, "modification")
+
+	want := established
+	want.precedence = modifiedPrecedence
+
+	check := func(what string, got pdr) {
+		t.Helper()
+
+		if !sameRule(got, want) {
+			t.Fatalf("%s is %v after an Update PDR that changed only its precedence, expected %v",
+				what, got, want)
+		}
+	}
+
+	check("the stored PDR", storedSession(t, pConn, localSEID).pdrs[0])
+
+	var written []pdr
+	for _, c := range dp.calls {
+		if c.method == upfMsgTypeMod {
+			written = append(written, c.updated.pdrs...)
+		}
+	}
+
+	if len(written) != 1 {
+		t.Fatalf("the modification wrote %d PDRs, expected the 1 it updated: %v", len(written), written)
+	}
+
+	check("the PDR written to the datapath", written[0])
+}
+
 // refuseUnknownRule sends a modification that names a rule the session does not hold, and
 // asserts the refusal TS 29.244 clause 6.3.3.3 asks for: "Rule creation/modification
 // Failure", with that rule as the Failed Rule ID (Table 7.5.5.1-1).

@@ -355,10 +355,11 @@ const criterionScratchPool = "127.0.63.0/30"
 // UPF chose — are excluded, because they are not properties of the rule the
 // triggering function described.
 //
-// So is hasURRIDs, which says whether the message the rule was last parsed from carried
-// URR IDs, not which URRs the rule has: an Update PDR that leaves them out keeps the
-// session's list (PFCPSession.UpdatePDR) and clears the flag, and the rule is unchanged.
-// urrIDList, the rule's own, still takes part.
+// So are hasQERIDs, hasURRIDs and given, which say which IEs the message the rule was
+// last parsed from carried, not what the rule is: an Update PDR that leaves an IE out
+// keeps the session's value of it (PFCPSession.UpdatePDR) and clears its flag, and the
+// rule is unchanged. The values themselves, qerIDList and urrIDList among them, still
+// take part.
 //
 // As sets (an id appears once in a rule's list): the QERs and URRs a PDR is associated with are
 // unordered in PFCP, and this agent reorders them itself — MarkSessionQer moves the session QER
@@ -371,6 +372,8 @@ func sameRule(want, have pdr) bool {
 	want.fseID, have.fseID = 0, 0
 	want.fseidIP, have.fseidIP = 0, 0
 	want.ctrID, have.ctrID = 0, 0
+	want.hasQERIDs, have.hasQERIDs = false, false
+	want.given, have.given = pdrIEs{}, pdrIEs{}
 	want.hasURRIDs, have.hasURRIDs = false, false
 	want.qerIDList, have.qerIDList = sortedIDs(want.qerIDList), sortedIDs(have.qerIDList)
 	want.urrIDList, have.urrIDList = sortedIDs(want.urrIDList), sortedIDs(have.urrIDList)
