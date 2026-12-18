@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: 2026 The Linux Foundation
+// SPDX-License-Identifier: Apache-2.0
+
+package kernel
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/omec-project/upf-epc/logger"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+)
+
+// resubscribeDelay is how long the watch waits before reopening a
+// subscription that failed.
+const resubscribeDelay = time.Second
+
+// Watch subscribes to the kernel's route, neighbor and link events and
+// returns a channel that is signaled when the tables may have changed. The
+// events carry no state: a signal only says to reconcile, and signals that
+// arrive before one is taken are folded into one.
+//
+// The subscription is open when Watch returns, and the channel is already
+// signaled, so a reconcile started from it misses no change. A subscription
+// that fails, for example when the kernel drops events because the socket's
+// buffer is full, is reopened and the channel signaled again, since the
+// lost events may have mattered. The watch ends when ctx is done.
+func (k *Kernel) Watch(ctx context.Context) (<-chan struct{}, error) {
+	changed := make(chan struct{}, 1)
+	signal := func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	}
+
+	sub, err := subscribe()
+	if err != nil {
+		return nil, err
+	}
+
+	signal()
+
+	go func() {
+		for {
+			if !sub.forward(ctx, signal) {
+				return
+			}
+
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(resubscribeDelay):
+				}
+
+				if sub, err = subscribe(); err == nil {
+					break
+				}
+
+				logger.RouteLog.Warnln("reopening the netlink subscription:", err)
+			}
+
+			signal()
+		}
+	}()
+
+	return changed, nil
+}
+
+type subscription struct {
+	done   chan struct{}
+	routes chan netlink.RouteUpdate
+	neighs chan netlink.NeighUpdate
+	links  chan netlink.LinkUpdate
+	errs   chan error
+}
+
+func subscribe() (*subscription, error) {
+	s := &subscription{
+		done:   make(chan struct{}),
+		routes: make(chan netlink.RouteUpdate, 64),
+		neighs: make(chan netlink.NeighUpdate, 64),
+		links:  make(chan netlink.LinkUpdate, 64),
+		errs:   make(chan error, 3),
+	}
+
+	onErr := func(err error) {
+		select {
+		case s.errs <- err:
+		default:
+		}
+	}
+
+	if err := netlink.RouteSubscribeWithOptions(s.routes, s.done, netlink.RouteSubscribeOptions{ErrorCallback: onErr}); err != nil {
+		close(s.done)
+		return nil, fmt.Errorf("subscribing to routes: %w", err)
+	}
+
+	if err := netlink.NeighSubscribeWithOptions(s.neighs, s.done, netlink.NeighSubscribeOptions{ErrorCallback: onErr}); err != nil {
+		s.close()
+		return nil, fmt.Errorf("subscribing to neighbors: %w", err)
+	}
+
+	if err := netlink.LinkSubscribeWithOptions(s.links, s.done, netlink.LinkSubscribeOptions{ErrorCallback: onErr}); err != nil {
+		s.close()
+		return nil, fmt.Errorf("subscribing to links: %w", err)
+	}
+
+	return s, nil
+}
+
+// forward signals on every event that may change the desired routes until
+// the subscription fails, when it returns true, or ctx is done, when it
+// returns false.
+func (s *subscription) forward(ctx context.Context, signal func()) bool {
+	defer s.close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case u, ok := <-s.routes:
+			if !ok {
+				return true
+			}
+
+			if u.Table == unix.RT_TABLE_MAIN {
+				signal()
+			}
+		case u, ok := <-s.neighs:
+			if !ok {
+				return true
+			}
+
+			if u.Family == netlink.FAMILY_V4 {
+				signal()
+			}
+		case _, ok := <-s.links:
+			if !ok {
+				return true
+			}
+
+			// An interface that comes, goes or changes index changes
+			// which routes and neighbors are on the watched interfaces.
+			signal()
+		case err := <-s.errs:
+			logger.RouteLog.Warnln("netlink subscription failed:", err)
+			return true
+		}
+	}
+}
+
+// close ends the subscription's readers and drains what they still send.
+func (s *subscription) close() {
+	close(s.done)
+
+	go func() {
+		for range s.routes { //nolint:revive // draining
+		}
+	}()
+	go func() {
+		for range s.neighs { //nolint:revive // draining
+		}
+	}()
+	go func() {
+		for range s.links { //nolint:revive // draining
+		}
+	}()
+}

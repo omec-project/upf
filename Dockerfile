@@ -255,15 +255,18 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       *) go mod download ;; \
     esac
 
-# Only the packages cmd/pfcpiface imports, so unrelated changes (bess/, docs/,
-# tests) don't invalidate the build cache. The wildcard makes vendor/ optional.
+# Only the packages cmd/pfcpiface and cmd/routectl import, so unrelated changes
+# (bess/, docs/, tests) don't invalidate the build cache. The wildcard makes
+# vendor/ optional.
 COPY vendor* vendor/
 COPY cmd/ cmd/
 COPY logger/ logger/
 COPY pfcpiface/ pfcpiface/
+COPY pkg/ pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/pfcpiface ./cmd/pfcpiface
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/pfcpiface ./cmd/pfcpiface && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/routectl ./cmd/routectl
 
 # Stage pfcp: runtime image of pfcp agent towards SMF
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS pfcp
@@ -276,6 +279,9 @@ RUN addgroup -S -g 1000 aether && adduser -S -u 1000 -G aether aether
 
 COPY conf /opt/bess/bessctl/conf
 COPY --chmod=755 --from=pfcp-build /bin/pfcpiface /bin
+# The Go route controller, run in its own container in place of
+# route_control.py (plans/route-control-go.md).
+COPY --chmod=755 --from=pfcp-build /bin/routectl /bin
 
 # Build arguments for dynamic labels
 ARG VERSION=dev

@@ -15,6 +15,7 @@ var (
 	DockerLog   *zap.SugaredLogger
 	InitLog     *zap.SugaredLogger
 	PfcpLog     *zap.SugaredLogger
+	RouteLog    *zap.SugaredLogger
 	atomicLevel zap.AtomicLevel
 )
 
@@ -48,6 +49,7 @@ func init() {
 	DockerLog = log.Sugar().With("component", "UPF", "category", "Docker")
 	InitLog = log.Sugar().With("component", "UPF", "category", "Init")
 	PfcpLog = log.Sugar().With("component", "UPF", "category", "Pfcp")
+	RouteLog = log.Sugar().With("component", "UPF", "category", "Route")
 }
 
 // SetLogLevel: set the log level (panic|fatal|error|warn|info|debug)

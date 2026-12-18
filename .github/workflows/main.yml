@@ -227,7 +227,7 @@ jobs:
     with:
       branch_name: ${{ github.ref }}
       test_flags: "-race -failfast -v"
-      test_directory: "./pfcpiface ./cmd/..."
+      test_directory: "./pfcpiface ./cmd/... ./pkg/..."
   integration-tests-bess:
     permissions:
       contents: read
