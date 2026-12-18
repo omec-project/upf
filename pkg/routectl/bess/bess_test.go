@@ -59,13 +59,30 @@ type testBESS struct {
 	a      *Adapter
 }
 
-func serve(t *testing.T, addr string) *fake_bess.FakeBESS {
+// listen listens on addr. A restarted fake rebinds the address its
+// predecessor just released, so a bind that fails is retried for a moment.
+func listen(t *testing.T, addr string) net.Listener {
 	t.Helper()
 
-	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", addr)
-	if err != nil {
-		t.Fatal(err)
+	deadline := time.Now().Add(2 * time.Second)
+
+	for {
+		lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", addr)
+		if err == nil {
+			return lis
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// serve runs a fake bessd, with both interfaces' pipelines built, on lis.
+func serve(t *testing.T, lis net.Listener) *fake_bess.FakeBESS {
+	t.Helper()
 
 	f := fake_bess.NewFakeBESS()
 	for _, iface := range ifaces {
@@ -86,15 +103,11 @@ func serve(t *testing.T, addr string) *fake_bess.FakeBESS {
 func newTestBESS(t *testing.T) *testBESS {
 	t.Helper()
 
-	lis, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	// The fake serves on the listener that found a free port, so no other
+	// process can take the port in between.
+	lis := listen(t, "127.0.0.1:0")
 	addr := lis.Addr().String()
-	_ = lis.Close()
-
-	f := serve(t, addr)
+	f := serve(t, lis)
 
 	conn, err := Dial(t.Context(), addr)
 	if err != nil {
@@ -665,7 +678,7 @@ func TestReconnectsAfterABESSRestart(t *testing.T) {
 	b.fake.Stop()
 	waitFor(t, b.conn, func(s connectivity.State) bool { return s != connectivity.Ready })
 
-	b.fake = serve(t, b.addr)
+	b.fake = serve(t, listen(t, b.addr))
 	waitFor(t, b.conn, func(s connectivity.State) bool { return s == connectivity.Ready })
 
 	if report := b.reconcile(t, k); report.NeedsRetry() {
