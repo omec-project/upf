@@ -207,7 +207,12 @@ type portRangeTernaryCartesianProduct struct {
 // errPDRNotProgrammable is a PDR the datapath cannot program as provisioned.
 var errPDRNotProgrammable = errors.New("PDR cannot be programmed into the datapath")
 
-// pdrNotProgrammable is a PDR whose match the datapath cannot express. The message is
+// errPDRWithoutQER is an Update PDR that stops applying every QER to its PDR. The
+// datapath has no path for such a PDR: the PDR's first QER ID keys the application QER
+// table, and a packet that misses it is dropped (conf/up4.bess, appQERLookup).
+var errPDRWithoutQER = errors.New("the datapath forwards a PDR only through an application QER")
+
+// pdrNotProgrammable is a PDR whose match or QoS the datapath cannot express. The message is
 // refused with "Rule creation/modification Failure" and the PDR as the Failed Rule ID
 // (clauses 6.3.2.3, 6.3.3.3 and 8.2.1), as a URR this UPF does not act on is.
 type pdrNotProgrammable struct {
@@ -771,8 +776,9 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 	for _, x := range ies {
 		if x.Type == ie.QERID {
 			// A QER ID with a length of 0 in an Update PDR asks to stop applying QERs to
-			// the PDR (TS 29.244 clause 5.6.3): the PDR's list is given, and empty. An
-			// Update PDR that names no QER ID keeps the QERs the PDR has.
+			// the PDR (TS 29.244 clause 5.6.3): the PDR's list is given, and empty, which
+			// is refused below. An Update PDR that names no QER ID keeps the QERs the PDR
+			// has.
 			if len(x.Payload) == 0 && ie1.Type == ie.UpdatePDR {
 				p.hasQERIDs = true
 				continue
@@ -820,6 +826,15 @@ func (p *pdr) parsePDR(ie1 *ie.IE, seid uint64, appPFDs map[string]appPFD, ippoo
 	if err != nil {
 		p.log().Errorln("could not read QER ID!")
 	}*/
+
+	// Refused rather than acknowledged with its traffic dropped, as any rule the datapath
+	// cannot program is. A Create PDR naming no QER meets the same miss but is still
+	// accepted, as it was before: refusing it would change what a control plane that
+	// sends PDRs without QERs is answered today.
+	if ie1.Type == ie.UpdatePDR && p.hasQERIDs && len(p.qerIDList) == 0 {
+		p.log().Errorf("PDR %d: an Update PDR stopping every QER is refused: %v", pdrID, errPDRWithoutQER)
+		return &pdrNotProgrammable{pdrID: pdrID, err: errPDRWithoutQER}
+	}
 
 	p.precedence = precedence
 	p.pdrID = uint32(pdrID)

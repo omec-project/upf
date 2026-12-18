@@ -4,6 +4,7 @@
 package pfcpiface
 
 import (
+	"errors"
 	"math"
 	"net"
 	"reflect"
@@ -245,25 +246,35 @@ func TestParsePDRAcceptsAnUpdatePDRCarryingOnlyItsID(t *testing.T) {
 }
 
 // A QER ID with a length of 0 in an Update PDR asks to stop applying QERs to the PDR
-// (TS 29.244 clause 5.6.3): the update gives the PDR's QER list, and it is empty.
-func TestParsePDRReadsAnEmptyQERIDInAnUpdateAsNoQERs(t *testing.T) {
+// (TS 29.244 clause 5.6.3). The datapath cannot forward a PDR without an application QER,
+// so the update is refused with "Rule creation/modification Failure" naming the PDR, as a
+// PDR whose match the datapath cannot express is, rather than acknowledged with the PDR's
+// traffic dropped.
+func TestParsePDRRefusesAnUpdateStoppingEveryQER(t *testing.T) {
 	var p pdr
-	if err := p.parsePDR(ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID), ie.New(ie.QERID, nil)),
-		100, map[string]appPFD{}, nil); err != nil {
-		t.Fatalf("an Update PDR with a QER ID of length 0 was refused: %v", err)
+
+	err := p.parsePDR(ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID), ie.New(ie.QERID, nil)),
+		100, map[string]appPFD{}, nil)
+	if !errors.Is(err, errPDRNotProgrammable) {
+		t.Fatalf("an Update PDR with a QER ID of length 0 was answered %v, expected a PDR the "+
+			"datapath cannot program", err)
 	}
 
-	if !p.hasQERIDs || len(p.qerIDList) != 0 {
-		t.Fatalf("expected an empty QER list that is given, got hasQERIDs=%v %v", p.hasQERIDs, p.qerIDList)
+	if cause := refusalCause(err); cause != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("refused with cause %d, expected Rule creation/modification Failure", cause)
 	}
 
-	s := PFCPSession{pdrs: []pdr{{pdrID: downlinkPDRID, qerIDList: []uint32{applicationQERID}, hasQERIDs: true}}}
-	if err := s.UpdatePDR(p); err != nil {
-		t.Fatalf("UpdatePDR: %v", err)
+	failed := failedRuleID(err)
+	if failed == nil {
+		t.Fatal("the refusal names no Failed Rule ID")
 	}
 
-	if got := s.pdrs[0].qerIDList; len(got) != 0 {
-		t.Fatalf("the PDR still applies QERs %v after an update that stopped them", got)
+	if typ, err := failed.RuleIDType(); err != nil || typ != ie.RuleIDTypePDR {
+		t.Fatalf("the Failed Rule ID has type %d (%v), expected a PDR", typ, err)
+	}
+
+	if id, err := failed.FailedRuleID(); err != nil || id != downlinkPDRID {
+		t.Fatalf("the Failed Rule ID is %d (%v), expected %d", id, err, downlinkPDRID)
 	}
 }
 

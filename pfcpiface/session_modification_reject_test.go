@@ -411,6 +411,58 @@ func TestAnUpdatePDRWithAnIEThatDoesNotDecodeIsRefused(t *testing.T) {
 	}
 }
 
+// TestAnUpdatePDRStoppingEveryQERIsRefused: a QER ID with a length of 0 asks the UPF to
+// stop applying QERs to the PDR (TS 29.244 clause 5.6.3), but the datapath drops a PDR's
+// packets without an application QER. The modification is refused with "Rule
+// creation/modification Failure" naming the PDR, and the PDR keeps its QERs, rather than
+// the UPF acknowledging an update whose traffic it then drops.
+func TestAnUpdatePDRStoppingEveryQERIsRefused(t *testing.T) {
+	pConn := establishingConn(t, nil)
+	localSEID := establishStaticSession(t, pConn,
+		corePDR(downlinkPDRID, firstUEAddress, ie.NewQERID(applicationQERID)),
+		downlinkFAR(),
+		ie.NewCreateQER(ie.NewQERID(applicationQERID), openGates(), ie.NewMBR(lowerMBR, lowerMBR)),
+	)
+
+	rsp, err := pConn.handleSessionModificationRequest(message.NewSessionModificationRequest(
+		0, 0, localSEID, nextTestSeq(), 0,
+		ie.NewUpdatePDR(ie.NewPDRID(downlinkPDRID), ie.New(ie.QERID, nil))))
+	if !errors.Is(err, errPDRNotProgrammable) {
+		t.Fatalf("the modification was answered with %v, expected a refusal of the PDR", err)
+	}
+
+	smres, ok := rsp.(*message.SessionModificationResponse)
+	if !ok {
+		t.Fatalf("expected a Session Modification Response, got %T", rsp)
+	}
+
+	if smres.Cause == nil {
+		t.Fatal("the rejection carries no Cause IE")
+	}
+
+	if cause, err := smres.Cause.Cause(); err != nil || cause != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("the modification was refused with cause %d (%v), expected %d",
+			cause, err, ie.CauseRuleCreationModificationFailure)
+	}
+
+	if smres.FailedRuleID == nil {
+		t.Fatal("the rejection carries no Failed Rule ID")
+	}
+
+	if typ, err := smres.FailedRuleID.RuleIDType(); err != nil || typ != ie.RuleIDTypePDR {
+		t.Fatalf("the Failed Rule ID has type %d (%v), expected a PDR", typ, err)
+	}
+
+	if id, err := smres.FailedRuleID.FailedRuleID(); err != nil || id != downlinkPDRID {
+		t.Fatalf("the Failed Rule ID is %d (%v), expected %d", id, err, downlinkPDRID)
+	}
+
+	want := []uint32{applicationQERID}
+	if got := storedSession(t, pConn, localSEID).pdrs[0].qerIDList; !slices.Equal(got, want) {
+		t.Fatalf("the stored PDR applies QERs %v after a refused update, expected %v", got, want)
+	}
+}
+
 // TestAnUpdatePDRKeepsWhatItLeavesOut: an Update PDR carries Outer Header Removal, PDI and
 // FAR ID only when they change (TS 29.244 clause 7.5.4.2). One that changes only the
 // precedence of an uplink PDR leaves it matching the tunnel it did, removing the GTP-U
