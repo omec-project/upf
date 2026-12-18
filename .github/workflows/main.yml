@@ -46,6 +46,9 @@ jobs:
             e2e_bess:
               # The PFCP Docker target does not depend on bess-build, so only
               # select BESS when an input to the BESS runtime image changes.
+              # A version bump tags both images, so test them as the pair that
+              # will be released.
+              - 'VERSION'
               - 'bess/**'
               - 'conf/**'
               - 'Dockerfile'
