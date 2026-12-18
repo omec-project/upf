@@ -166,15 +166,16 @@ func TestLoadConfigFile(t *testing.T) {
 // A sweep for "//.*$" once also matched the "//" inside a string value and deleted the rest of the
 // line -- in a configuration rendered on one line, as the bess-upf chart renders it, the rest of the
 // file -- so the parse failed as "unexpected end of JSON input", pointing nowhere near the value that
-// caused it (#1342). Each case is decoded the way LoadConfigFile decodes, and want is the JSON it
-// must decode to, or "" for an error.
+// caused it (#1342). Each case is decoded the way LoadConfigFile decodes, and sets exactly one of
+// want, the JSON it must decode to, and wantErr, when it must fail.
 func TestJSONCKeepsStringContents(t *testing.T) {
 	const aIsOne = `{"a":1}`
 
 	tests := []struct {
-		name string
-		in   string
-		want string
+		name    string
+		in      string
+		want    string
+		wantErr bool
 	}{
 		{
 			name: "url in a string is not a comment",
@@ -227,16 +228,22 @@ func TestJSONCKeepsStringContents(t *testing.T) {
 			want: `{"a":[1,2]}`,
 		},
 		{
-			name: "slash at end of input",
-			in:   `{"a":1}/`,
+			name:    "slash at end of input",
+			in:      `{"a":1}/`,
+			wantErr: true,
 		},
 		{
-			name: "unterminated block comment",
-			in:   `{"a":1} /* trailing`,
+			name:    "unterminated block comment",
+			in:      `{"a":1} /* trailing`,
+			wantErr: true,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.wantErr == (tc.want != "") {
+				t.Fatal("set exactly one of want and wantErr")
+			}
+
 			var got any
 
 			data, err := hujson.Standardize([]byte(tc.in))
@@ -244,7 +251,7 @@ func TestJSONCKeepsStringContents(t *testing.T) {
 				err = json.Unmarshal(data, &got)
 			}
 
-			if tc.want == "" {
+			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("decoded %q as %v, want an error", tc.in, got)
 				}
