@@ -32,6 +32,14 @@ import (
 // session has no trigger must not be delivered, since it could only be labelled
 // with an XID no mediation function can attribute.
 
+// forgetContext releases the numbering context task numbers under: its delivery XID and its
+// correlation value.
+func forgetContext(ids *x2x3.Identity, task types.InterceptTask) {
+	var corr [x2x3.CorrelationIDLength]byte
+	binary.BigEndian.PutUint64(corr[:], task.CorrelationID)
+	ids.ForgetContext(task.DeliveryXID().Bytes(), corr)
+}
+
 // startTriggerListener binds the LI_T3 triggering interface over tasks, the task store the
 // shipper matches duplicated content against.
 //
@@ -49,7 +57,7 @@ import (
 // shipper's, since the knowledge is the shipper's, and are passed in rather than
 // built here because this function owns the interface and not the delivery.
 func startTriggerListener(cfg *LiConfig, tasks *store.Store, serverTLS *tls.Config,
-	reporter neIssueReporter, enabler *ccEnabler, ids *x2x3.Identity, onTasking func(),
+	reporter neIssueReporter, enabler *ccEnabler, ids *x2x3.Identity, onTasking func(release func()),
 	unreachable func(addr string) bool, probes ...x1.FaultProbe,
 ) error {
 	// Parse the keepalive timers before anything is bound. Doing it afterwards would
@@ -116,10 +124,20 @@ func startTriggerListener(cfg *LiConfig, tasks *store.Store, serverTLS *tls.Conf
 			//
 			// onTasking is the shipper's: which destinations are in use is a function of the
 			// tasking, so this is the one event that can make a delivery client
-			// unreferenced. Called on every branch, including the removal below.
-			if onTasking != nil {
-				defer onTasking()
-			}
+			// unreferenced. It also waits for copies looked up before the change to be
+			// enqueued, so it runs after each branch's re-parse, which a deferred call does,
+			// and it runs release, the numbering this change strands, inside that wait: a
+			// copy looked up before the change is numbered before the release, and one looked
+			// up after it does not number under the released context. Called on every
+			// branch, including the removal below.
+			var release func()
+			defer func() {
+				if onTasking != nil {
+					onTasking(release)
+				} else if release != nil {
+					release()
+				}
+			}()
 			if next != nil {
 				enabler.retask()
 
@@ -140,9 +158,8 @@ func startTriggerListener(cfg *LiConfig, tasks *store.Store, serverTLS *tls.Conf
 				// the modification path instead of the removal path.
 				if prev != nil && (prev.DeliveryXID() != next.DeliveryXID() ||
 					prev.CorrelationID != next.CorrelationID) {
-					var corr [x2x3.CorrelationIDLength]byte
-					binary.BigEndian.PutUint64(corr[:], prev.CorrelationID)
-					ids.ForgetContext(prev.DeliveryXID().Bytes(), corr)
+					superseded := *prev
+					release = func() { forgetContext(ids, superseded) }
 				}
 
 				return
@@ -169,17 +186,14 @@ func startTriggerListener(cfg *LiConfig, tasks *store.Store, serverTLS *tls.Conf
 			// live context makes this element emit a sequence the receiver must read as
 			// duplication or as a gap: the loss signal forged by the state that governs
 			// it. Releasing one context here, and one on each modification that moves a
-			// context's key, keeps the state to the contexts live tasking names — plus,
-			// at worst, one re-created per release by a copy whose task was looked up
-			// before the release and that is numbered after it. Visible through
-			// Identity.Contexts().
+			// context's key, keeps the state to the contexts live tasking names. Visible
+			// through Identity.Contexts().
 			//
 			// Done on every removal — an ordinary withdrawal, a bulk deactivation, a
 			// keepalive deactivation — because the state belongs to the tasking and not to the
 			// circumstances of its removal.
-			var corr [x2x3.CorrelationIDLength]byte
-			binary.BigEndian.PutUint64(corr[:], prev.CorrelationID)
-			ids.ForgetContext(prev.DeliveryXID().Bytes(), corr)
+			withdrawn := *prev
+			release = func() { forgetContext(ids, withdrawn) }
 		}),
 		// The keepalive procedure reports on the fault channel: fault 9050 when the
 		// triggering function goes quiet, its clearing, and the 10000 alert once the

@@ -1493,9 +1493,10 @@ func TestASenderNoTriggerReferencesIsClosed(t *testing.T) {
 
 // TestAWithdrawalDuringShippingLeavesNoSender: ship takes its destinations from the task it
 // looked up, and the task can be withdrawn before it takes a delivery client for them. The
-// reclamation that withdrawal sets off can run in between, and runs only when the tasking
-// changes, so a client created after it for the withdrawn address would keep its worker and
-// keepalives to a mediation function this element no longer answers for.
+// test runs the reclamation in that window itself, which the X1 hook does not (it waits for the
+// copy first), because the check in senderFor must hold whichever runs first: a client created
+// after the reclamation for the withdrawn address would keep its worker and keepalives to a
+// mediation function this element no longer answers for.
 func TestAWithdrawalDuringShippingLeavesNoSender(t *testing.T) {
 	f := newEnablerFixture(t)
 	f.putSession(t, unmarkedSession(100, testUEIPv4))
