@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/omec-project/upf-epc/logger"
-	"github.com/omec-project/upf-epc/pkg/utils"
+	"github.com/tailscale/hujson"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -363,12 +363,6 @@ func validateTimeouts(conf Conf) error {
 	return nil
 }
 
-// removeComments strips the comments from a JSONC document; see
-// utils.StripJSONComments, which routectl reads the same file with.
-func removeComments(jsonc string) string {
-	return utils.StripJSONComments(jsonc)
-}
-
 // LoadConfigFile : parse jsonc file and populate corresponding struct
 func LoadConfigFile(filepath string) (Conf, error) {
 	// Open up file.
@@ -377,12 +371,19 @@ func LoadConfigFile(filepath string) (Conf, error) {
 		return Conf{}, err
 	}
 
-	jsonData := removeComments(string(jsoncFile))
+	// Standardize turns JSONC into JSON, leaving comment markers inside
+	// strings alone (a URL, or a path holding "//") and refusing an
+	// unterminated block comment. It blanks comments to spaces in place, so
+	// a decode error's offset still points into the file.
+	jsonData, err := hujson.Standardize(jsoncFile)
+	if err != nil {
+		return Conf{}, err
+	}
 
 	var conf Conf
 	conf.LogLevel = zap.InfoLevel
 
-	err = json.Unmarshal([]byte(jsonData), &conf)
+	err = json.Unmarshal(jsonData, &conf)
 	if err != nil {
 		return Conf{}, err
 	}
@@ -402,7 +403,7 @@ func LoadConfigFile(filepath string) (Conf, error) {
 	//
 	// The refusal is carried on the LI object instead and acted on by the LI subsystem, which
 	// declines to intercept and tells the ADMF, at a point where the reporting channel exists.
-	if li, liErr := strictLiBlock([]byte(jsonData)); li != nil {
+	if li, liErr := strictLiBlock(jsonData); li != nil {
 		li.blockErr = liErr
 		conf.Li = li
 	}

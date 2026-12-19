@@ -4,9 +4,12 @@
 package pfcpiface
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 
+	"github.com/tailscale/hujson"
 	"go.uber.org/zap"
 )
 
@@ -159,16 +162,20 @@ func TestLoadConfigFile(t *testing.T) {
 	})
 }
 
-// TestRemoveCommentsKeepsStringContents pins the comment stripper to string context. A sweep for
-// "//.*$" also matched the "//" inside a string value and deleted the rest of the line -- in a
-// configuration rendered on one line, as the bess-upf chart renders it, the rest of the file -- so
-// the parse failed as "unexpected end of JSON input", pointing nowhere near the value that caused
-// it.
-func TestRemoveCommentsKeepsStringContents(t *testing.T) {
+// TestJSONCKeepsStringContents pins the JSONC handling LoadConfigFile relies on to string context.
+// A sweep for "//.*$" once also matched the "//" inside a string value and deleted the rest of the
+// line -- in a configuration rendered on one line, as the bess-upf chart renders it, the rest of the
+// file -- so the parse failed as "unexpected end of JSON input", pointing nowhere near the value that
+// caused it (#1342). Each case is decoded the way LoadConfigFile decodes, and sets exactly one of
+// want, the JSON it must decode to, and wantErr, when it must fail.
+func TestJSONCKeepsStringContents(t *testing.T) {
+	const aIsOne = `{"a":1}`
+
 	tests := []struct {
-		name string
-		in   string
-		want string
+		name    string
+		in      string
+		want    string
+		wantErr bool
 	}{
 		{
 			name: "url in a string is not a comment",
@@ -177,13 +184,13 @@ func TestRemoveCommentsKeepsStringContents(t *testing.T) {
 		},
 		{
 			name: "line comment outside a string is removed",
-			in:   "{\"a\":1} // trailing\n{\"b\":2}",
-			want: "{\"a\":1} \n{\"b\":2}",
+			in:   "{\"a\":1, // trailing\n\"b\":2}",
+			want: `{"a":1,"b":2}`,
 		},
 		{
 			name: "block comment outside a string is removed",
 			in:   `{"a":/* note */1}`,
-			want: `{"a":1}`,
+			want: aIsOne,
 		},
 		{
 			name: "comment markers inside a string survive",
@@ -198,7 +205,7 @@ func TestRemoveCommentsKeepsStringContents(t *testing.T) {
 		{
 			name: "block comment as the last bytes",
 			in:   `{"a":1} /* end */`,
-			want: `{"a":1} `,
+			want: aIsOne,
 		},
 		{
 			name: "block comment spanning lines",
@@ -208,28 +215,61 @@ func TestRemoveCommentsKeepsStringContents(t *testing.T) {
 		{
 			name: "line comment at end of input with no newline",
 			in:   `{"a":1} // end`,
-			want: `{"a":1} `,
-		},
-		{
-			name: "slash at end of input",
-			in:   `{"a":1}/`,
-			want: `{"a":1}/`,
-		},
-		{
-			name: "unterminated block comment is left for the parser",
-			in:   `{"a":1} /* trailing`,
-			want: `{"a":1} /* trailing`,
+			want: aIsOne,
 		},
 		{
 			name: "escaped quote does not end the string",
 			in:   `{"a":"say \"https://x\" ok"}`,
 			want: `{"a":"say \"https://x\" ok"}`,
 		},
+		{
+			name: "trailing comma",
+			in:   `{"a":[1,2,],}`,
+			want: `{"a":[1,2]}`,
+		},
+		{
+			name:    "slash at end of input",
+			in:      `{"a":1}/`,
+			wantErr: true,
+		},
+		{
+			name:    "unterminated block comment",
+			in:      `{"a":1} /* trailing`,
+			wantErr: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := removeComments(tc.in); got != tc.want {
-				t.Errorf("removeComments()\n got: %s\nwant: %s", got, tc.want)
+			if tc.wantErr == (tc.want != "") {
+				t.Fatal("set exactly one of want and wantErr")
+			}
+
+			var got any
+
+			data, err := hujson.Standardize([]byte(tc.in))
+			if err == nil {
+				err = json.Unmarshal(data, &got)
+			}
+
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("decoded %q as %v, want an error", tc.in, got)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("decoding %q: %v", tc.in, err)
+			}
+
+			var want any
+			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("decoding %q\n got: %v\nwant: %v", tc.in, got, want)
 			}
 		})
 	}
