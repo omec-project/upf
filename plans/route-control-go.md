@@ -757,7 +757,8 @@ this plan replaces alive as a second code path.
      the routes through a gateway (with the modules they need) and the
      routes whose path is already in place, then the hosts on attached
      networks. The change is confined to the adapter's apply
-     (`pkg/routectl/bess/apply.go`).
+     (`pkg/routectl/bess/apply.go`); #1496 implements it, and with it the
+     default route came back 0.44 s after `up4` instead of 10.57 s.
 5. **The status port** for the HTTP state, and whether metrics share it.
    PR 4 serves both on one port, `:8081` by default (section 6).
 6. **Rollback.** The Go controller adopts the Python's state, but the Python
