@@ -577,7 +577,13 @@ per attached network.
     cost much more. This design does not target such a host.
 - **Measured in validation:** the time of each step, on the upf-testbed,
   with the full 512 neighbors on an attached network, from the timings of
-  each step PR 4 exports.
+  each step PR 4 exports. On 2026-12-21, with 512 neighbors on a `/22`, each
+  with its own MAC ([results](https://github.com/andybavier/upf-testbed/blob/main/docs/phase3.md#512-neighbors)): a reconcile with
+  nothing to change took 32 ms for 517 routes (dump 6.5 ms, read 25 ms).
+  Adding the 512 took one apply of 9.07 s, nearly all of it creating the 512
+  next-hop modules, about 17 ms each; `route_control.py` took 23.5 s for the
+  same, one neighbor at a time. See open question 4 for what that delay
+  means after a `bessd` restart.
 
 ### Placement
 
@@ -723,12 +729,34 @@ this plan replaces alive as a second code path.
    schedule a reconcile. PR 4 starts with 100 ms, 30 s and 3 s, and backs
    off from 100 ms to 5 s after a failed reconcile; validation confirms or
    tunes them.
+
+   On the upf-testbed on 2026-12-21 ([results](https://github.com/andybavier/upf-testbed/blob/main/docs/phase3.md#2026-12-21-route-control-in-go-on-hardware)),
+   these values worked, and three delays stood out:
+   - **After a `bessd` restart, routes return up to 5 s after `up4`.** Until
+     `up4` rebuilds the pipeline, each reconcile fails and the backoff grows
+     to its 5 s cap; routes came back 1.2 s after `up4`, but could take up
+     to 5 s. The `up4.bess` signal above would remove that wait.
+   - **A route lost from BESS alone waits for the safety timer.** A route
+     deleted by hand came back after 27.9 s.
+   - **Every route in a batch waits for the batch's new next-hop modules.**
+     Step 1 of an apply (section 4) creates and connects every new `DstMAC`
+     module before step 2 sets any route, and each module costs about 17 ms
+     of BESS calls. After a `bessd` restart with 512 attached hosts, each
+     with its own MAC, the default and gNB routes waited about 9 s behind
+     the hosts' modules. Proposed: apply a large batch in two rounds, first
+     the routes through a gateway (with the modules they need) and the
+     routes whose path is already in place, then the hosts on attached
+     networks. The change is confined to the adapter's apply
+     (`pkg/routectl/bess/apply.go`).
 5. **The status port** for the HTTP state, and whether metrics share it.
    PR 4 serves both on one port, `:8081` by default (section 6).
 6. **Rollback.** The Go controller adopts the Python's state, but the Python
    does not adopt the Go controller's (that is one of its bugs). Rolling back
-   from Go to Python therefore needs a `bessd` restart. Is that acceptable, or
-   should the chart switch make it automatic?
+   from Go to Python therefore needs a `bessd` restart. Answered by the chart
+   (omec-project/sdcore-helm-charts#252): its value switches what the one
+   `routectl` container runs, and changing it changes the pod template, so
+   the pod is replaced and `bessd` starts with no routes. No separate restart
+   is needed.
 
 IPv6 routes are out of scope, as they are today.
 
@@ -814,16 +842,16 @@ IPv6 routes are out of scope, as they are today.
 
 ## Definition of done
 
-- [ ] `IPLookup` reports its routes with `dump` and changes them in batches
-      with `apply`.
+- [x] `IPLookup` reports its routes with `dump` and changes them in batches
+      with `apply` (#1479).
 - [ ] `routectl` programs the same BESS graph as `route_control.py` for every
       scenario in the parity traces, and the intended graph where the Python
       is known to be wrong.
 - [ ] Each controller-side bug in the table above has a test that fails on
       the Python's behavior and passes on the Go controller's.
-- [ ] A `bessd` restart, a `routectl` restart, a gateway MAC change and a
+- [x] A `bessd` restart, a `routectl` restart, a gateway MAC change and a
       route removed from BESS by hand each recover without manual action, on
-      hardware.
+      hardware (upf-testbed, 2026-12-21).
 - [ ] The chart runs the Go controller by default, and the `arping` sidecar
       is gone.
 - [ ] `route_control.py` and its dependencies are removed.
