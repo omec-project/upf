@@ -585,6 +585,16 @@ per attached network.
   same, one neighbor at a time. See open question 4 for what that delay
   means after a `bessd` restart.
 
+  The pause an apply needs delays forwarding by a few milliseconds per
+  change. With the PTF linerate `baseline` test running and one route change
+  a second ([results](https://github.com/andybavier/upf-testbed/blob/main/docs/phase3.md#route-changes-under-traffic)),
+  p99.9 latency went from 60 µs to 4 ms when only a route changed, and to
+  5 ms when each change also needed a new next-hop module, with no loss.
+  `route_control.py`, which pauses the workers for each route and module
+  operation, reached 8 ms and 9 ms, and lost 0.0097% of packets in the
+  second case. Both fail `baseline` at that rate, which is far above what a
+  UPF host sees in service.
+
 ### Placement
 
 A second binary, `cmd/routectl`, built into the **pfcp** image, run in its
