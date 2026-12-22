@@ -171,7 +171,7 @@ jobs:
       attestations: write
     uses: omec-project/.github/.github/workflows/lint.yml@a238bc652e6e74c3a71da1758e2a46c65cb8a6e6 # v0.1.7
     with:
-      golangci_lint_version: 'v2.15.0'
+      golangci_lint_version: 'v2.16.0'
       branch_name: ${{ github.ref }}
   hadolint:
     permissions:
