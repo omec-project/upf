@@ -37,6 +37,16 @@ type ifaceState struct {
 	dropOK bool
 }
 
+// pathWhole reports whether the Read found the next-hop module name with
+// its whole path, from a gate of <iface>Routes to <iface>Merge, so a route
+// can use it with no other BESS call.
+func (st *ifaceState) pathWhole(name string) bool {
+	_, exists := st.nextHops[name]
+	_, hasGate := st.gateOf[name]
+
+	return exists && st.toMerge[name] && hasGate
+}
+
 // Read returns the routes BESS forwards with on ifaces, and the routes whose
 // path is broken. A route has a MAC only if its gate leads to a next-hop
 // module that leads to <iface>Merge, and is on the drop gate only if that

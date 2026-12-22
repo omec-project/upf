@@ -18,6 +18,14 @@ import (
 
 var errNoRead = errors.New("Apply without a Read of the interface")
 
+// splitThreshold is how many new next-hop modules an interface's attached
+// hosts must need before Apply splits its batch into two rounds. Each new
+// module costs a few BESS calls, about 17 ms on the upf-testbed, so with
+// hundreds of hosts the routes behind them would wait seconds; below this
+// the wait is short and one IPLookup apply, one pause of the workers, is
+// better.
+const splitThreshold = 16
+
 // Apply sets and removes routes in three steps per interface, working from
 // what the last Read found:
 //
@@ -32,6 +40,12 @@ var errNoRead = errors.New("Apply without a Read of the interface")
 //     that no route to set needs. A module this batch has just emptied is
 //     left for the next reconcile, which destroys it once its Read confirms
 //     that nothing uses it.
+//
+// When an interface's attached hosts need splitThreshold or more new
+// next-hop modules, steps 1 and 2 run twice: first for every other route
+// and the removes, then for those hosts' routes. The routes that carry most
+// traffic, such as the default route and the gNB route, then wait only for
+// the modules they need, not for every host's (see hostsLast).
 //
 // Apply makes no BESS call if there is nothing to do. It never pauses the
 // workers itself: apply pauses them for the length of the call. Each Read
@@ -81,11 +95,86 @@ func keysOf(sets map[string][]routectl.Route, removes map[string][]routectl.Rout
 func (a *Adapter) applyIface(ctx context.Context, iface string, st *ifaceState,
 	set []routectl.Route, remove []routectl.RouteKey, result *routectl.Result,
 ) {
+	// needed holds every next-hop module a route to set needs, over both
+	// rounds, so step 3 destroys none of them.
+	needed := map[string]bool{}
+
+	first, hosts := hostsLast(iface, st, set)
+	a.setRoutes(ctx, iface, st, first, remove, needed, result)
+
+	if len(hosts) > 0 {
+		a.setRoutes(ctx, iface, st, hosts, nil, needed, result)
+	}
+
+	// Step 3: next-hop modules no route used at the Read and none needs.
+	for _, name := range slices.Sorted(maps.Keys(st.nextHops)) {
+		if st.inUse[name] || needed[name] {
+			continue
+		}
+
+		resp, err := call(ctx, a, a.client.DestroyModule, &pb.DestroyModuleRequest{Name: name})
+		if err == nil {
+			err = check("DestroyModule "+name, resp.Error)
+		}
+
+		if err != nil && errnoOf(err) != errnoNoEntry {
+			result.Errors = append(result.Errors, fmt.Errorf("DestroyModule %s: %w", name, err))
+		}
+	}
+}
+
+// hostsLast splits the routes to set on an interface into those to set
+// first and the attached hosts' routes to set after them. A host's route is
+// a /32 whose next-hop module no shorter route needs and whose path the Read
+// did not find whole, so setting it means building a module. The batch is
+// split only if the hosts need splitThreshold or more modules; otherwise
+// every route is set at once.
+func hostsLast(iface string, st *ifaceState, set []routectl.Route) (first, hosts []routectl.Route) {
+	// The modules a shorter route needs are built in the first round, so a
+	// host behind the same MAC, such as a gateway's own /32, goes with it.
+	shared := map[string]bool{}
+
+	for _, r := range set {
+		if r.MAC != nil && r.Prefix.Bits() < r.Prefix.Addr().BitLen() {
+			shared[dstMACModule(iface, r.MAC)] = true
+		}
+	}
+
+	modules := map[string]bool{}
+
+	for _, r := range set {
+		if r.MAC == nil || r.Prefix.Bits() < r.Prefix.Addr().BitLen() {
+			first = append(first, r)
+			continue
+		}
+
+		name := dstMACModule(iface, r.MAC)
+		if shared[name] || st.pathWhole(name) {
+			first = append(first, r)
+			continue
+		}
+
+		hosts = append(hosts, r)
+		modules[name] = true
+	}
+
+	if len(modules) < splitThreshold {
+		return set, nil
+	}
+
+	return first, hosts
+}
+
+// setRoutes runs steps 1 and 2 of Apply for one round: it builds the paths
+// set needs, then makes one IPLookup apply call with remove and the routes
+// whose path is whole. It adds the next-hop modules set needs to needed.
+func (a *Adapter) setRoutes(ctx context.Context, iface string, st *ifaceState,
+	set []routectl.Route, remove []routectl.RouteKey, needed map[string]bool, result *routectl.Result,
+) {
 	// Step 1: the paths the routes to set need. A next hop with a nil path
 	// error has a gate; any other failed to be built.
 	gates := map[string]uint64{}
 	pathErr := map[string]error{}
-	needed := map[string]bool{}
 
 	var dropErr error
 
@@ -98,7 +187,7 @@ func (a *Adapter) applyIface(ctx context.Context, iface string, st *ifaceState,
 		}
 
 		name := dstMACModule(iface, r.MAC)
-		if needed[name] {
+		if _, ok := gates[name]; ok {
 			continue
 		}
 
@@ -143,22 +232,6 @@ func (a *Adapter) applyIface(ctx context.Context, iface string, st *ifaceState,
 
 	if len(arg.Deletes) > 0 || len(arg.Adds) > 0 {
 		a.applyRoutes(ctx, iface, arg, remove, adds, result)
-	}
-
-	// Step 3: next-hop modules no route used at the Read and none needs.
-	for _, name := range slices.Sorted(maps.Keys(st.nextHops)) {
-		if st.inUse[name] || needed[name] {
-			continue
-		}
-
-		resp, err := call(ctx, a, a.client.DestroyModule, &pb.DestroyModuleRequest{Name: name})
-		if err == nil {
-			err = check("DestroyModule "+name, resp.Error)
-		}
-
-		if err != nil && errnoOf(err) != errnoNoEntry {
-			result.Errors = append(result.Errors, fmt.Errorf("DestroyModule %s: %w", name, err))
-		}
 	}
 }
 
