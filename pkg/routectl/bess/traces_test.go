@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -98,6 +99,45 @@ type traceStep struct {
 	Ordered           json.RawMessage `json:"ordered"`
 	Strict            json.RawMessage `json:"strict"`
 	MaxPausedSleep    json.RawMessage `json:"max_paused_sleep"`
+}
+
+// actions is how many inputs and checkpoints the step has.
+func (s *traceStep) actions() int {
+	n := 0
+
+	for _, has := range []bool{
+		s.Start, s.Sighup, s.Tick > 0, s.RouteAdd != nil, s.RouteDel != nil,
+		s.NeighAdd != nil, s.NeighChange != nil, s.NeighUnresolved != nil, s.NeighDel != nil,
+		s.BessReload, s.BessRestart, s.BessSeed != nil, s.BessError != nil,
+		s.Expect != nil, s.ExpectState != nil,
+	} {
+		if has {
+			n++
+		}
+	}
+
+	return n
+}
+
+// checkSteps refuses steps the replay would not run in full, by the rules of
+// the Python runner's validate_trace: each step is one input or one
+// checkpoint, and the last is a checkpoint.
+func checkSteps(steps []traceStep) error {
+	if len(steps) == 0 {
+		return errors.New("no steps")
+	}
+
+	for i := range steps {
+		if n := steps[i].actions(); n != 1 {
+			return fmt.Errorf("step %d has %d inputs and checkpoints, not one", i, n)
+		}
+	}
+
+	if last := steps[len(steps)-1]; last.Expect == nil && last.ExpectState == nil {
+		return errors.New("the last step is not a checkpoint")
+	}
+
+	return nil
 }
 
 type traceSeed struct {
@@ -288,7 +328,39 @@ func TestTraces(t *testing.T) {
 				t.Fatalf("the scenario is for interfaces %v, and the fake bessd has %v", tr.Interfaces, ifaces)
 			}
 
+			if err := checkSteps(tr.Steps); err != nil {
+				t.Fatal(err)
+			}
+
 			newReplay(t, tr.Kernel).run(t, tr.Steps)
+		})
+	}
+}
+
+func TestCheckSteps(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps string
+		ok    bool
+	}{
+		{"an input and a checkpoint", `[{"start": true}, {"expect_state": {}}]`, true},
+		{"an empty expect", `[{"start": true}, {"expect": [], "note": "nothing"}]`, true},
+		{"an input and a checkpoint in one step", `[{"start": true}, {"route_add": {"dst": "10.0.0.0/8"}, "expect_state": {}}]`, false},
+		{"two inputs in one step", `[{"start": true, "tick": 10}, {"expect": []}]`, false},
+		{"two checkpoints in one step", `[{"start": true}, {"expect": [], "expect_state": {}}]`, false},
+		{"a step that does nothing", `[{"note": "nothing"}, {"expect": []}]`, false},
+		{"no checkpoint at the end", `[{"expect": []}, {"start": true}]`, false},
+		{"no steps", `[]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []traceStep
+			if err := json.Unmarshal([]byte(tc.steps), &steps); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := checkSteps(steps); (err == nil) != tc.ok {
+				t.Errorf("checkSteps: %v", err)
+			}
 		})
 	}
 }
