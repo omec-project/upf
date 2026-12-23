@@ -25,7 +25,8 @@ const (
 )
 
 // A Loop runs a Reconciler: once at start, after each change it is told
-// of, again after a failure, with backoff, and on a safety timer.
+// of, again after a failure, with backoff, when a skipped probe that a next
+// hop needs to resolve is due, and on a safety timer.
 type Loop struct {
 	Reconciler *Reconciler
 	// Pacing; zero means the default.
@@ -40,8 +41,9 @@ type Loop struct {
 
 // Run reconciles until ctx is done. A value on changed says that the
 // kernel or the datapath may have changed; changes that arrive before the
-// next reconcile starts are folded into it. A change never brings a retry
-// forward: after a failure, the next reconcile waits out the backoff.
+// next reconcile starts are folded into it. Neither a change nor a due probe
+// brings a retry forward: after a failure, the next reconcile waits out the
+// backoff, so a probe may be late by up to MaxBackoff.
 func (l *Loop) Run(ctx context.Context, changed <-chan struct{}) {
 	debounce := cmp.Or(l.Debounce, DefaultDebounce)
 	interval := cmp.Or(l.Interval, DefaultInterval)
@@ -97,7 +99,13 @@ func (l *Loop) Run(ctx context.Context, changed <-chan struct{}) {
 
 			backoff = 0
 			notUntil = time.Time{}
-			schedule(time.Now().Add(interval))
+
+			at := time.Now().Add(interval)
+			if due := report.ProbeDue; !due.IsZero() && due.Before(at) {
+				at = due
+			}
+
+			schedule(at)
 		}
 	}
 }

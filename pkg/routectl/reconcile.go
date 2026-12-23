@@ -6,6 +6,7 @@ package routectl
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -28,7 +29,8 @@ type Reconciler struct {
 	Now func() time.Time
 
 	// probed is when each next hop was last probed. It only paces probes:
-	// no reconcile's result depends on it.
+	// a report's Probed, ProbeErrors and ProbeDue depend on it, but the
+	// routes a reconcile sets and removes never do.
 	probed map[NextHop]time.Time
 }
 
@@ -44,6 +46,11 @@ type Report struct {
 	// could not be sent.
 	Probed      []NextHop
 	ProbeErrors []error
+	// ProbeDue is when a next hop with no usable MAC, skipped because it was
+	// probed too recently, may be probed again: the earliest such time, or
+	// zero if none was skipped. The caller should reconcile then, since
+	// nothing else may prompt the probe that resolves it.
+	ProbeDue time.Time
 	// Durations is how long each step took, for metrics.
 	Durations Durations
 }
@@ -149,6 +156,11 @@ func (r *Reconciler) probe(ctx context.Context, report *Report) {
 
 		t := now()
 		if last, ok := r.probed[hop]; ok && t.Sub(last) < interval {
+			due := last.Add(interval)
+			if slices.Contains(report.Desired.NoMAC, hop) && (report.ProbeDue.IsZero() || due.Before(report.ProbeDue)) {
+				report.ProbeDue = due
+			}
+
 			continue
 		}
 

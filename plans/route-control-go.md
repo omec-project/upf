@@ -519,9 +519,12 @@ slow path, with DPDK.
   few seconds. The neighbors the kernel lists on an attached network without
   a usable MAC are probed too, up to 512 per network, so a host that failed
   is noticed when it comes back even if it sends the kernel nothing. The
-  limit on how often only keeps bursts of reconciles from flooding probes;
-  nothing depends on it for correctness. The safety timer's reconciles keep
-  the probes regular when nothing else happens.
+  limit on how often only keeps bursts of reconciles from flooding probes.
+  When it skips a next hop that has no usable MAC, the next reconcile is
+  scheduled for when that probe is due: the next hop's routes are on the drop
+  gate, and the kernel may have nothing more to report until it is probed.
+  The safety timer's reconciles keep the probes regular when nothing else
+  happens.
 - **Why resolved next hops are probed too:** BESS forwards without the
   kernel, so its traffic never confirms a neighbor. Without a probe, an
   entry ages to STALE and stays there with whatever MAC it last had, even if

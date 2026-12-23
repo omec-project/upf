@@ -362,3 +362,34 @@ func TestReconcileProbesAfterACanceledContext(t *testing.T) {
 
 	checkHops(t, "next reconcile", reconcile(t, r).Probed, []NextHop{hop(acc, "10.0.0.1"), hop(core, "10.0.1.1")})
 }
+
+// A skipped probe is reported with the time it is due only if the next hop
+// has no usable MAC, and the earliest time is the one reported.
+func TestReconcileReportsWhenASkippedProbeIsDue(t *testing.T) {
+	k := upfKernel()
+	r, c := newReconciler(k, NewFakeDatapath())
+	start := c.t
+	k.OnProbe = func(NextHop) { c.t = c.t.Add(time.Second) }
+
+	// Probes access at start and core a second later.
+	if report := reconcile(t, r); !report.ProbeDue.IsZero() {
+		t.Errorf("a probe is due at %v with none skipped", report.ProbeDue)
+	}
+
+	if report := reconcile(t, r); len(report.Probed) != 0 || !report.ProbeDue.IsZero() {
+		t.Errorf("probed %v, next due at %v, with both gateways resolved", report.Probed, report.ProbeDue)
+	}
+
+	neighbors := k.Neighbors
+	k.Neighbors = nil
+
+	if got, want := reconcile(t, r).ProbeDue, start.Add(DefaultProbeInterval); !got.Equal(want) {
+		t.Errorf("both gateways lost: due at %v, want %v", got, want)
+	}
+
+	k.Neighbors = slices.DeleteFunc(slices.Clone(neighbors), func(n Neighbor) bool { return n.Iface == core })
+
+	if got, want := reconcile(t, r).ProbeDue, start.Add(time.Second+DefaultProbeInterval); !got.Equal(want) {
+		t.Errorf("core gateway lost: due at %v, want %v", got, want)
+	}
+}
