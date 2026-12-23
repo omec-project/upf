@@ -35,6 +35,8 @@ type Desired struct {
 	// Probe lists the next hops the routes need whose neighbor entries the
 	// kernel checks, sorted.
 	Probe []NextHop
+	// NoMAC lists the next hops in Probe that have no usable MAC, sorted.
+	NoMAC []NextHop
 }
 
 // Desire computes the datapath routes that the kernel's routes and neighbors
@@ -91,7 +93,7 @@ func Desire(ifaces []string, routes []KernelRoute, neighbors []Neighbor) Desired
 		// wider network's unseen hosts can't be listed; see the plan.
 		hop := NextHop{Iface: key.Iface, Gateway: key.Prefix.Addr()}
 		if _, ok := b.neighs[hop]; key.Prefix.IsSingleIP() && !ok {
-			b.probe[hop] = true
+			b.needs(hop, Neighbor{}, false)
 		}
 	}
 
@@ -201,7 +203,8 @@ type builder struct {
 	routes     []Route
 	unresolved []RouteKey
 	multipath  []RouteKey
-	probe      map[NextHop]bool
+	// probe holds the next hops to probe, and whether each has a usable MAC.
+	probe map[NextHop]bool
 }
 
 // addGatewayRoute maps key to the lowest gateway address with a usable MAC,
@@ -373,7 +376,7 @@ func reachesOnLink(r *KernelRoute, iface string) bool {
 // never checks its entry.
 func (b *builder) needs(hop NextHop, n Neighbor, ok bool) {
 	if !ok || n.State&uncheckedStates == 0 {
-		b.probe[hop] = true
+		b.probe[hop] = ok && n.usable()
 	}
 }
 
@@ -384,14 +387,19 @@ func (b *builder) result() Desired {
 		Multipath:  b.multipath,
 	}
 
-	for hop := range b.probe {
+	for hop, usable := range b.probe {
 		d.Probe = append(d.Probe, hop)
+
+		if !usable {
+			d.NoMAC = append(d.NoMAC, hop)
+		}
 	}
 
 	slices.SortFunc(d.Routes, func(a, b Route) int { return compareKeys(a.RouteKey, b.RouteKey) })
 	slices.SortFunc(d.Unresolved, compareKeys)
 	slices.SortFunc(d.Multipath, compareKeys)
 	slices.SortFunc(d.Probe, compareHops)
+	slices.SortFunc(d.NoMAC, compareHops)
 
 	return d
 }

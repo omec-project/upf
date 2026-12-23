@@ -6,6 +6,7 @@ package routectl
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -44,6 +45,11 @@ type Report struct {
 	// could not be sent.
 	Probed      []NextHop
 	ProbeErrors []error
+	// ProbeIn is how long until a next hop with no usable MAC, skipped
+	// because it was probed too recently, may be probed again: the shortest
+	// such wait, or zero if none was skipped. The caller should reconcile
+	// then, since nothing else may prompt the probe that resolves it.
+	ProbeIn time.Duration
 	// Durations is how long each step took, for metrics.
 	Durations Durations
 }
@@ -149,6 +155,11 @@ func (r *Reconciler) probe(ctx context.Context, report *Report) {
 
 		t := now()
 		if last, ok := r.probed[hop]; ok && t.Sub(last) < interval {
+			wait := interval - t.Sub(last)
+			if slices.Contains(report.Desired.NoMAC, hop) && (report.ProbeIn == 0 || wait < report.ProbeIn) {
+				report.ProbeIn = wait
+			}
+
 			continue
 		}
 

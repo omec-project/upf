@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -169,4 +170,83 @@ func TestLoopRecoversAfterAFailure(t *testing.T) {
 			t.Fatal("no reconcile succeeded once the datapath came back")
 		}
 	}
+}
+
+// A gateway whose neighbor entry is deleted just after a probe is probed
+// again as soon as the probe interval allows, not on the safety timer: its
+// routes are on the drop gate until it resolves.
+func TestLoopProbesALostGatewayWhenDue(t *testing.T) {
+	for _, after := range []time.Duration{time.Second, DefaultProbeInterval - time.Millisecond, 2 * DefaultProbeInterval} {
+		t.Run(after.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := upfKernel()
+				neighbors := k.Neighbors
+				changed := make(chan struct{}, 1)
+
+				l := &Loop{Reconciler: &Reconciler{Kernel: k, Datapath: NewFakeDatapath(), Ifaces: ifaces}}
+				done := make(chan *Report, 100)
+				l.Done = func(r *Report, _ error) { done <- r }
+
+				go l.Run(t.Context(), changed)
+
+				<-done // probes both gateways
+				time.Sleep(after)
+				synctest.Wait()
+
+				// Both entries go, and the next probe brings them back.
+				k.Neighbors = nil
+				k.OnProbe = func(NextHop) {
+					k.Neighbors = neighbors
+
+					select {
+					case changed <- struct{}{}:
+					default:
+					}
+				}
+				lost := time.Now()
+				changed <- struct{}{}
+
+				if r := <-done; len(r.Desired.Unresolved) == 0 {
+					t.Fatal("the routes kept a gateway with no neighbor entry")
+				}
+
+				for r := range done {
+					if len(r.Desired.Unresolved) == 0 {
+						break
+					}
+				}
+
+				if d, limit := time.Since(lost), DefaultProbeInterval+2*DefaultDebounce; d > limit {
+					t.Errorf("the routes were back after %v; want at most %v", d, limit)
+				}
+			})
+		})
+	}
+}
+
+// Skipping the probe of a gateway that has a usable MAC is no reason to
+// reconcile early.
+func TestLoopWaitsForTheSafetyTimerWhenResolved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		changed := make(chan struct{}, 1)
+		l := &Loop{Reconciler: &Reconciler{Kernel: upfKernel(), Datapath: NewFakeDatapath(), Ifaces: ifaces}}
+		done := make(chan *Report, 100)
+		l.Done = func(r *Report, _ error) { done <- r }
+
+		go l.Run(t.Context(), changed)
+
+		<-done
+
+		changed <- struct{}{}
+
+		<-done
+
+		last := time.Now()
+
+		<-done
+
+		if d := time.Since(last); d != DefaultInterval {
+			t.Errorf("reconciled again after %v; want %v", d, DefaultInterval)
+		}
+	})
 }

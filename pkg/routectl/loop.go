@@ -25,7 +25,8 @@ const (
 )
 
 // A Loop runs a Reconciler: once at start, after each change it is told
-// of, again after a failure, with backoff, and on a safety timer.
+// of, again after a failure, with backoff, when a skipped probe that a next
+// hop needs to resolve is due, and on a safety timer.
 type Loop struct {
 	Reconciler *Reconciler
 	// Pacing; zero means the default.
@@ -97,7 +98,13 @@ func (l *Loop) Run(ctx context.Context, changed <-chan struct{}) {
 
 			backoff = 0
 			notUntil = time.Time{}
-			schedule(time.Now().Add(interval))
+
+			wait := interval
+			if report.ProbeIn > 0 {
+				wait = min(wait, report.ProbeIn)
+			}
+
+			schedule(time.Now().Add(wait))
 		}
 	}
 }
