@@ -1,6 +1,6 @@
 {
   "name": "route-in-another-table",
-  "description": "A default route added in another routing table (policy routing, or a backup with a metric) must not touch the main table's forwarding, and deleting it must not either",
+  "description": "A default route added in another routing table (policy routing, or a backup with a metric) must not touch the main table's forwarding, and deleting it must not either. The main table's default uses the higher gateway address and the other table's the lower, so a controller that folds the tables into one prefix and picks the lowest gateway fails here too",
   "interfaces": [
     "access",
     "core"
@@ -72,7 +72,7 @@
       },
       {
         "dst": "0.0.0.0/0",
-        "gw": "10.2.0.1",
+        "gw": "10.2.0.9",
         "oif": 3
       }
     ]
@@ -196,7 +196,7 @@
           {
             "prefix": "0.0.0.0",
             "prefix_len": 0,
-            "gate": 0
+            "gate": "*"
           }
         ]
       ]
@@ -204,7 +204,7 @@
     {
       "route_add": {
         "dst": "0.0.0.0/0",
-        "gw": "10.2.0.9",
+        "gw": "10.2.0.1",
         "oif": 3,
         "table": 100
       }
@@ -237,21 +237,21 @@
           {
             "prefix": "0.0.0.0",
             "prefix_len": 0,
-            "gate": 1
+            "gate": 0
           }
         ],
         [
           "resume"
         ]
       ],
-      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.9, and deleting the table-100 route deletes the main default from BESS."
+      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.1, and deleting the table-100 route deletes the main default from BESS."
     },
     {
       "expect_state": {
         "forwarding": {
           "coreRoutes": {
             "0.0.0.0/0": {
-              "dst_mac": "aa:bb:cc:00:00:02",
+              "dst_mac": "aa:bb:cc:00:00:09",
               "to": "coreMerge"
             },
             "10.2.0.1/32": {
@@ -269,7 +269,7 @@
         "forwarding": {
           "coreRoutes": {
             "0.0.0.0/0": {
-              "dst_mac": "aa:bb:cc:00:00:09",
+              "dst_mac": "aa:bb:cc:00:00:02",
               "to": "coreMerge"
             },
             "10.2.0.1/32": {
@@ -283,7 +283,7 @@
           }
         }
       },
-      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.9, and deleting the table-100 route deletes the main default from BESS."
+      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.1, and deleting the table-100 route deletes the main default from BESS."
     },
     {
       "route_del": {
@@ -310,14 +310,14 @@
           "resume"
         ]
       ],
-      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.9, and deleting the table-100 route deletes the main default from BESS."
+      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.1, and deleting the table-100 route deletes the main default from BESS."
     },
     {
       "expect_state": {
         "forwarding": {
           "coreRoutes": {
             "0.0.0.0/0": {
-              "dst_mac": "aa:bb:cc:00:00:02",
+              "dst_mac": "aa:bb:cc:00:00:09",
               "to": "coreMerge"
             },
             "10.2.0.1/32": {
@@ -346,7 +346,7 @@
           }
         }
       },
-      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.9, and deleting the table-100 route deletes the main default from BESS."
+      "because": "_parse_route_entry_msg (route_control.py:1134-1189) looks at the table only for gateway-less routes and route_key (:1216) has no table, so the table-100 default is taken as a move of the main table's default: it is re-pointed at 10.2.0.1, and deleting the table-100 route deletes the main default from BESS."
     }
   ],
   "python_differs": true
