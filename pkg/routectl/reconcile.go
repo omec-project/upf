@@ -29,7 +29,8 @@ type Reconciler struct {
 	Now func() time.Time
 
 	// probed is when each next hop was last probed. It only paces probes:
-	// no reconcile's result depends on it.
+	// a report's Probed, ProbeErrors and ProbeIn depend on it, but the
+	// routes a reconcile sets and removes never do.
 	probed map[NextHop]time.Time
 }
 

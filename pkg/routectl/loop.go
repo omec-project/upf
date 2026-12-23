@@ -41,8 +41,9 @@ type Loop struct {
 
 // Run reconciles until ctx is done. A value on changed says that the
 // kernel or the datapath may have changed; changes that arrive before the
-// next reconcile starts are folded into it. A change never brings a retry
-// forward: after a failure, the next reconcile waits out the backoff.
+// next reconcile starts are folded into it. Neither a change nor a due probe
+// brings a retry forward: after a failure, the next reconcile waits out the
+// backoff, so a probe may be late by up to MaxBackoff.
 func (l *Loop) Run(ctx context.Context, changed <-chan struct{}) {
 	debounce := cmp.Or(l.Debounce, DefaultDebounce)
 	interval := cmp.Or(l.Interval, DefaultInterval)
