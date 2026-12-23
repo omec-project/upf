@@ -100,12 +100,12 @@ func (l *Loop) Run(ctx context.Context, changed <-chan struct{}) {
 			backoff = 0
 			notUntil = time.Time{}
 
-			wait := interval
-			if report.ProbeIn > 0 {
-				wait = min(wait, report.ProbeIn)
+			at := time.Now().Add(interval)
+			if due := report.ProbeDue; !due.IsZero() && due.Before(at) {
+				at = due
 			}
 
-			schedule(time.Now().Add(wait))
+			schedule(at)
 		}
 	}
 }

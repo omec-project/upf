@@ -250,3 +250,42 @@ func TestLoopWaitsForTheSafetyTimerWhenResolved(t *testing.T) {
 		}
 	})
 }
+
+// The time a reconcile's Done callback takes does not put off a due probe.
+func TestLoopKeepsTheProbeDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := upfKernel()
+		k.Neighbors = nil
+
+		var probes []time.Time
+
+		k.OnProbe = func(h NextHop) {
+			if h.Iface == core {
+				probes = append(probes, time.Now())
+			}
+		}
+
+		changed := make(chan struct{}, 1)
+		l := &Loop{Reconciler: &Reconciler{Kernel: k, Datapath: NewFakeDatapath(), Ifaces: ifaces}}
+		l.Done = func(*Report, error) { time.Sleep(time.Second) }
+
+		go l.Run(t.Context(), changed)
+
+		// Once the first reconcile has probed, prompt a second one, which
+		// skips the probes.
+		time.Sleep(time.Millisecond)
+
+		changed <- struct{}{}
+
+		time.Sleep(2 * DefaultProbeInterval)
+		synctest.Wait()
+
+		if len(probes) < 2 {
+			t.Fatalf("%d probes, want at least 2", len(probes))
+		}
+
+		if gap := probes[1].Sub(probes[0]); gap != DefaultProbeInterval {
+			t.Errorf("probed again after %v, want %v", gap, DefaultProbeInterval)
+		}
+	})
+}
