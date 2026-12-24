@@ -86,8 +86,11 @@ Route control reads its routes back from BESS and keeps no state of its own
   table, for every session, which is too much to read for each PFCP message.
 
 The agent therefore has to remember what it wrote. It is the only writer of these
-tables and clears them when it starts (`clearState`), so its record and the
-tables start out in step.
+tables and clears them when it starts (`clearState`), so its record and the tables
+can start out in step. Today a clear that fails is only logged. With a record that is
+not enough, because entries that survive the clear would never be removed. So the
+agent must retry until BESS has answered the clear of every table, and accept no
+sessions before that.
 
 ## Relation to #1292
 
@@ -105,7 +108,7 @@ tables start out in step.
 |---|---|---|
 | `ApplySession` and `DeleteSession` | `Apply` only; an empty session is a deletion | Removing every entry is the same work as removing some, with the same outcomes |
 | Desired and applied programs, and generations, in the session | The applied record is inside the BESS adapter | Only the adapter knows what an entry is; callers have no use for the record |
-| One `ApplyStatus` | Two facts: refused, and unanswered | A batch can be both, and the handlers act on each |
+| One `ApplyStatus` | Two facts: refused, and unsettled | A batch can be both, and the handlers act on each |
 | Packages under `internal/`, moved first (phase 1) | `pkg/datapath`, with `bess.go` moved last | Matches `pkg/routectl`; moving a file that others are changing is cheapest once the interface is small |
 
 A `SessionService` between the PFCP handlers and the datapath (section 4), a
@@ -134,9 +137,12 @@ type Session struct {
   header if any, and `Duplicate`.
 - `QER` has its ID, QoS flow ID, gate for each direction, and rates.
 
-`Blocked` stops the traffic of a PDR whatever its QERs say. It replaces the quota
-gate: the usage code knows which PDRs a used-up quota stops, and the adapter
-knows which entry to close for that.
+`Blocked` stops the traffic of one PDR whatever its QERs say. It replaces the quota
+gate, which closes a QER and so also stops every other PDR that uses it. The usage
+code knows which PDRs a used-up quota stops. For those, the adapter writes a reserved
+QER ID in the `pdrLookup` entry, and gives the session an `appQERLookup` entry with
+that ID and the quota drop gate. The parser refuses the reserved ID from a control
+plane. Other PDRs keep their own QERs, so they are not affected.
 
 Details that only PFCP needs stay in `pfcpiface`: which fields an Update carried,
 CHOOSE IDs, network instances, URRs, and whether duplication was asked for by the
@@ -152,15 +158,17 @@ type Programmer interface {
     Apply(ctx context.Context, s Session) Result
 }
 
-// A Result says what happened to the commands an Apply sent. Both can be true.
+// A Result says how an Apply went. Both can be true.
 type Result struct {
-    Refused    bool // BESS declined at least one
-    Unanswered bool // at least one got no answer, and may still take effect
+    Refused   bool // BESS declined at least one command
+    Unsettled bool // an entry may not be as s calls for, now or later
 }
 ```
 
-After any result, calling `Apply` again with the same session retries only what
-is not known to be in place.
+`Refused` is about this call's commands. `Unsettled` is about the session's entries,
+so it is also true when every command of this call was answered but an earlier one,
+still unanswered, could change an entry afterwards. After any result, calling `Apply`
+again with the same session retries only what is not known to be in place.
 
 Handlers use it like this:
 
@@ -169,13 +177,13 @@ Handlers use it like this:
 | Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request |
 | Modification | `Apply(new)` | `Apply(old)`, and refuse the request |
 | Deletion | `Apply` of the empty session | Keep the session, and refuse the request |
-| Association release | `Apply` of the empty session, again if unanswered | Report it and go on, as today |
+| Association release | `Apply` of the empty session, again if unsettled | Report it and go on, as today |
 | Quota poll | `Apply(session)` | Try again at the next poll, as today |
 
 The rules for answering PFCP do not change. A refusal is answered as a rejection.
-An unanswered write alone is answered as accepted, except for a deletion, which is
-refused so the control plane retries. A UE address goes back to the pool only once
-the session's entries are known to be gone.
+A result that is only unsettled is answered as accepted, except for a deletion, which
+is refused so the control plane retries. The session is dropped, and its UE address
+goes back to the pool, only when the result is neither refused nor unsettled.
 
 ### 3. Entries, the diff and the record
 
@@ -191,21 +199,36 @@ Inside the BESS adapter:
 3. **Send** the writes, then the deletions if no write was refused, as a
    modification does today. Each stage is sent concurrently and has the current
    one-second limit.
-4. **Record** each answer. A write that BESS took is recorded with its value.
-   Anything else is recorded as unknown. An answered deletion drops the entry; "not
-   found" counts as deleted, as it does now.
+4. **Record** each answer. A write that BESS took is recorded with its value, and an
+   answered deletion drops the entry; "not found" counts as deleted, as it does now.
+   Anything else is recorded as unknown, and so is an entry with an earlier command
+   still unanswered.
 
 The record replaces every item in the list under "The problem" above. For
 example, undoing a refused modification needs no ordering rule: `Apply(old)`
 deletes only keys the old session does not use, so it cannot remove an entry that
 it is also restoring.
 
-Two rules for the implementation:
+`Apply` calls for one session run one at a time, under a lock in the adapter.
 
-- `Apply` waits for every command it sent to return, instead of giving up on them
-  as `GRPCJoin` can. The context ends them at the time limit. Without this, a late
-  answer could update the record after the next `Apply` has read it.
-- `Apply` calls for one session run one at a time, under a lock in the adapter.
+**Commands that land late.** `bessd` runs a command when it gets its lock, even if the
+agent has given up on it by then. An unanswered write can therefore land after a later
+write or deletion of the same key, and undo it. So an entry counts as settled only
+when its last command was answered and no earlier command for the same key is still
+unanswered. Open question 3 is about how the adapter finds that out.
+
+**Keys that two sessions share.** The other three tables have the session in their key.
+`pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
+and a new session with the same UE address, use the same entry. Today the last write
+wins, and deleting either session removes the entry of both. The adapter therefore
+also keeps, for each `pdrLookup` key, which session holds it:
+
+- The last session to add the key to its rules holds it, as today.
+- A session that lost a key neither writes nor deletes it. Its deletion leaves the
+  entry of the other session alone.
+- When the holder gives the key up, the entry is deleted. A session that lost the key
+  and still calls for it writes it again at its next `Apply`.
+- Commands for one key are sent one at a time, whichever session they are for.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -285,14 +308,18 @@ know what to delete.
    there is no session QER, and each one is an application QER.
 
 3. **A write that lands late.** A write that got no answer may take effect after a
-   later deletion of the same entry has been answered. The establishment handler
-   allows for this: it keeps the session, and releasing the association deletes its
-   rules again. The deletion handler does not.
+   later command for the same entry has been answered, and undo it: a deleted entry
+   comes back, or a restored one gets the refused value. The establishment handler
+   allows for the first: it keeps the session, and releasing the association deletes
+   its rules again. Nothing allows for the second.
 
-   *Proposed:* an entry whose last write went unanswered stays in the record after
-   its first deletion, and goes only after a second `Apply` deletes it again. The
-   cost is that deleting a session right after an unanswered write is refused once,
-   and succeeds when the control plane retries.
+   *Proposed:* `Apply` still returns at the time limit, but does not cancel its
+   commands. The adapter goes on waiting for their answers in the background. Until
+   they arrive the entry is unsettled, and once they have, the next `Apply` of the
+   session sends its command again. If the connection to `bessd` is lost, every entry
+   is unsettled until it is written again. The cost is that deleting a session is
+   refused while one of its earlier commands is unanswered, and succeeds when the
+   control plane retries after the answer has come.
 
    Is there a control plane that does not retry a refused deletion? If so, the
    handler could make the second attempt itself.
@@ -311,6 +338,10 @@ rules would have written. A test generates random sequences, with refused and
 unanswered commands among them, and checks this once a clean `Apply` has
 succeeded. Deleting the session must leave the tables empty. Until PR 5, sequences
 that change the session QER are left out, because the old choice can stay.
+
+**Late commands and shared keys.** The same test runs with commands that `fake_bess`
+holds back and runs later, and with two sessions that share a `pdrLookup` key. A
+separate test starts the agent with leftover entries and a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
 tables of cases. The existing tests of rule translation move to them.
@@ -360,7 +391,8 @@ Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 
 - **A `bessd` restart.** BESS comes back empty while the record is full. Sessions
   are lost today as well, since nothing programs them again, but modifying one
   would now write only what changed. On reconnecting, the adapter marks every entry
-  unknown, so the next `Apply` of a session writes all of it. PR 3 includes this.
+  unknown, so the next `Apply` of a session writes all of it. PR 3 includes this, and
+  the retried clear at startup.
 
 ## Definition of done
 
