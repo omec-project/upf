@@ -99,24 +99,44 @@ type traceStep struct {
 	Ordered           json.RawMessage `json:"ordered"`
 	Strict            json.RawMessage `json:"strict"`
 	MaxPausedSleep    json.RawMessage `json:"max_paused_sleep"`
+
+	// actions is how many inputs and checkpoints the step has.
+	actions int
 }
 
-// actions is how many inputs and checkpoints the step has.
-func (s *traceStep) actions() int {
-	n := 0
+// stepOptions are the keys that go with an input or a checkpoint.
+var stepOptions = []string{
+	"expect_python", "expect_state_python", "because", "note",
+	"allow", "ordered", "strict", "max_paused_sleep",
+}
 
-	for _, has := range []bool{
-		s.Start, s.Sighup, s.Tick > 0, s.RouteAdd != nil, s.RouteDel != nil,
-		s.NeighAdd != nil, s.NeighChange != nil, s.NeighUnresolved != nil, s.NeighDel != nil,
-		s.BessReload, s.BessRestart, s.BessSeed != nil, s.BessError != nil,
-		s.Expect != nil, s.ExpectState != nil,
-	} {
-		if has {
-			n++
+// UnmarshalJSON counts the step's actions by its keys, so that one with a
+// zero value, such as "start": false, still counts.
+func (s *traceStep) UnmarshalJSON(data []byte) error {
+	type fields traceStep
+
+	// The outer decoder's DisallowUnknownFields does not reach in here.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode((*fields)(s)); err != nil {
+		return err
+	}
+
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+
+	s.actions = 0
+
+	for key := range keys {
+		if !slices.Contains(stepOptions, key) {
+			s.actions++
 		}
 	}
 
-	return n
+	return nil
 }
 
 // checkSteps refuses steps the replay would not run in full, by the rules of
@@ -128,7 +148,7 @@ func checkSteps(steps []traceStep) error {
 	}
 
 	for i := range steps {
-		if n := steps[i].actions(); n != 1 {
+		if n := steps[i].actions; n != 1 {
 			return fmt.Errorf("step %d has %d inputs and checkpoints, not one", i, n)
 		}
 	}
@@ -348,6 +368,9 @@ func TestCheckSteps(t *testing.T) {
 		{"an input and a checkpoint in one step", `[{"start": true}, {"route_add": {"dst": "10.0.0.0/8"}, "expect_state": {}}]`, false},
 		{"two inputs in one step", `[{"start": true, "tick": 10}, {"expect": []}]`, false},
 		{"two checkpoints in one step", `[{"start": true}, {"expect": [], "expect_state": {}}]`, false},
+		{"a false input and a checkpoint in one step", `[{"start": false, "expect_state": {}}]`, false},
+		{"a zero input and a checkpoint in one step", `[{"tick": 0, "expect_state": {}}]`, false},
+		{"a null input and a checkpoint in one step", `[{"route_add": null, "expect_state": {}}]`, false},
 		{"a step that does nothing", `[{"note": "nothing"}, {"expect": []}]`, false},
 		{"no checkpoint at the end", `[{"expect": []}, {"start": true}]`, false},
 		{"no steps", `[]`, false},
@@ -365,6 +388,21 @@ func TestCheckSteps(t *testing.T) {
 	}
 }
 
+func TestStepRefusesUnknownKey(t *testing.T) {
+	var step traceStep
+	if err := json.Unmarshal([]byte(`{"expect": [], "link_down": 3}`), &step); err == nil {
+		t.Error("a step with an unknown key was accepted")
+	}
+}
+
+// A scenario may check the state before the controller starts.
+func TestReplayBeforeStart(t *testing.T) {
+	newReplay(t, traceKernel{}).run(t, []traceStep{
+		{Expect: [][]any{}},
+		{ExpectState: &traceState{Absent: []string{"noSuchModule"}}},
+	})
+}
+
 // A replay runs one scenario.
 type replay struct {
 	bess   *testBESS
@@ -372,7 +410,8 @@ type replay struct {
 	kernel *routectl.FakeKernel
 	rec    *routectl.Reconciler
 	now    time.Time
-	last   *routectl.Report
+	// last is the latest reconcile's report, nil before the first.
+	last *routectl.Report
 	// probesSeen is how many of the kernel's probes earlier checkpoints
 	// covered.
 	probesSeen int
@@ -477,9 +516,14 @@ func (r *replay) reconcile(t *testing.T) {
 }
 
 // settle retries what bessd refused, as the loop does, and then checks that
-// the controller has nothing left to change.
+// the controller has nothing left to change. A controller that has not started
+// has nothing to settle.
 func (r *replay) settle(t *testing.T) {
 	t.Helper()
+
+	if r.last == nil {
+		return
+	}
 
 	for n := 0; r.last.NeedsRetry(); n++ {
 		if n == maxRetries {
@@ -516,7 +560,7 @@ func (r *replay) checkProbes(t *testing.T, what string, expect [][]any) {
 		}
 
 		addr, _ := op[1].(string)
-		if !probed(addr) && !r.last.ProbeDue.IsZero() {
+		if !probed(addr) && r.last != nil && !r.last.ProbeDue.IsZero() {
 			r.now = r.last.ProbeDue
 			r.reconcile(t)
 		}
