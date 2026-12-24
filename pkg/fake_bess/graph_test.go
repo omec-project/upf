@@ -19,6 +19,9 @@ const net10 = "10.0.0.0"
 // The graph answers as bessd does: these are the rules and errnos of
 // bess/core/bessctl.cc, module.cc and modules/ip_lookup.cc.
 
+// routesName is the IPLookup module of the interface newGraph sets up.
+const routesName = "coreRoutes"
+
 func newGraph(t *testing.T) (*FakeBESS, *fakeBessService) {
 	t.Helper()
 
@@ -91,11 +94,11 @@ func TestGraphCreateAndConnect(t *testing.T) {
 		t.Fatalf("create: %v", e)
 	}
 
-	if e := connect(t, s, "coreRoutes", 3, "u"); code(e) != 0 {
+	if e := connect(t, s, routesName, 3, "u"); code(e) != 0 {
 		t.Fatalf("connect: %v", e)
 	}
 
-	if e := connect(t, s, "coreRoutes", 3, "coreMerge"); code(e) != errnoBusy {
+	if e := connect(t, s, routesName, 3, "coreMerge"); code(e) != errnoBusy {
 		t.Errorf("connect of a connected gate: %v", e)
 	}
 
@@ -112,7 +115,7 @@ func TestGraphCreateAndConnect(t *testing.T) {
 		t.Fatalf("destroy: %v", e)
 	}
 
-	info, err := s.GetModuleInfo(context.Background(), &bess_pb.GetModuleInfoRequest{Name: "coreRoutes"})
+	info, err := s.GetModuleInfo(context.Background(), &bess_pb.GetModuleInfoRequest{Name: routesName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +135,7 @@ func command(t *testing.T, s *fakeBessService, cmd string, arg proto.Message) *b
 		t.Fatal(err)
 	}
 
-	resp, err := s.ModuleCommand(context.Background(), &bess_pb.CommandRequest{Name: "coreRoutes", Cmd: cmd, Arg: a})
+	resp, err := s.ModuleCommand(context.Background(), &bess_pb.CommandRequest{Name: routesName, Cmd: cmd, Arg: a})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +147,7 @@ func TestGraphIPLookup(t *testing.T) {
 	b, s := newGraph(t)
 	def := netip.MustParsePrefix("0.0.0.0/0")
 
-	if got := b.RouteTable("coreRoutes")[def]; got != MaxGates-1 {
+	if got := b.RouteTable(routesName)[def]; got != MaxGates-1 {
 		t.Errorf("the pipeline's default route is on gate %d", got)
 	}
 
@@ -194,7 +197,7 @@ func TestGraphIPLookup(t *testing.T) {
 	// clear resets the default route to the built-in drop gate (#1480).
 	command(t, s, "clear", &bess_pb.EmptyArg{})
 
-	if table := b.RouteTable("coreRoutes"); len(table) != 1 || table[def] != BuiltinDropGate {
+	if table := b.RouteTable(routesName); len(table) != 1 || table[def] != BuiltinDropGate {
 		t.Errorf("after clear: %v", table)
 	}
 
@@ -246,5 +249,36 @@ func TestGraphFaults(t *testing.T) {
 
 	if calls := b.Calls(); len(calls) != 3 || calls[0].Method != MethodCreateModule {
 		t.Errorf("calls %v", calls)
+	}
+}
+
+func TestGraphRefusesOneRoute(t *testing.T) {
+	b, s := newGraph(t)
+
+	b.InjectFault(Fault{Module: routesName, Network: netip.MustParseAddr("10.0.0.0"), Code: errnoBusy})
+
+	resp := &bess_pb.IPLookupCommandApplyResponse{}
+	if err := command(t, s, "apply", &bess_pb.IPLookupCommandApplyArg{Adds: []*bess_pb.IPLookupCommandAddArg{
+		{Prefix: "10.0.0.0", PrefixLen: 8, Gate: 1},
+		{Prefix: "20.0.0.0", PrefixLen: 8, Gate: 1},
+	}}).Data.UnmarshalTo(resp); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(resp.Adds) != 2 || code(resp.Adds[0]) != errnoBusy || code(resp.Adds[1]) != 0 {
+		t.Errorf("the adds: %v", resp.Adds)
+	}
+
+	table := b.RouteTable(routesName)
+	if _, ok := table[netip.MustParsePrefix("10.0.0.0/8")]; ok {
+		t.Error("the refused route is in the table")
+	}
+
+	if _, ok := table[netip.MustParsePrefix("20.0.0.0/8")]; !ok {
+		t.Error("the refusal affected another route")
+	}
+
+	if n := b.PendingFaults(); n != 0 {
+		t.Errorf("%d faults pending after the refusal", n)
 	}
 }

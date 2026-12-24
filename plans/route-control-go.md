@@ -703,7 +703,7 @@ this plan replaces alive as a second code path.
    one dump to the next and move the route back and forth. Spreading traffic
    over the next hops would need a load-balancing module per route, and
    nothing asks for that so far. The Python's behavior here is undefined.
-   Pending input from bgrewell on #1292.
+   bgrewell agreed on #1292.
 2. **A neighbor that fails.** When a programmed next hop's entry goes to
    FAILED or is deleted, should its routes (a) keep the last MAC until the
    kernel route goes, (b) be removed from BESS, so their traffic takes the
@@ -722,8 +722,8 @@ this plan replaces alive as a second code path.
    the MAC in the second case would send the route's traffic to the old
    gateway. What would change the answer is evidence that sites rely on
    traffic falling through to a less specific route when a gateway fails;
-   the parity traces and OnRamp runs (see "Testing") would show it. Pending
-   input from bgrewell on #1292.
+   the parity traces and OnRamp runs (see "Testing") would show it.
+   bgrewell agreed on #1292.
 3. **The BESS commands.** Settled in PR 1. The bess image builds against
    DPDK 25.11 (Ubuntu 26.04's `libdpdk-dev`), whose `rte_fib_get_rib` and
    `rte_rib_get_nxt` are stable API, not marked experimental. Workers look
@@ -813,9 +813,12 @@ IPv6 routes are out of scope, as they are today.
   interfaces resolves on each, that a change made during a dump is picked
   up by the next reconcile, and that a MAC change behind an idle, STALE
   neighbor is picked up through the probe.
-- **Parity:** the trace harness bgrewell offered (27 scenarios on a UPF
-  host's kernel tables, twelve of them recording where main differs from the
-  intent), run against both implementations.
+- **Parity:** the scenarios bgrewell contributed in `conf/traces` (#1501):
+  events on a UPF host's kernel tables, and where each prefix's packets
+  should then go. Both controllers run them: the Python in
+  `conf/test_route_control_traces.py`, which also records where it differs
+  from the intent, and the Go in `pkg/routectl/bess/traces_test.go`, which
+  must match the intent everywhere.
 - **Hardware:** before/after runs on an Aether OnRamp site with af_packet and
   the full pod (offered by bgrewell), and on the upf-testbed with DPDK. Each
   includes a cold neighbor table, for a host on an attached network on
@@ -828,9 +831,8 @@ IPv6 routes are out of scope, as they are today.
 ## Delivery sequence
 
 1. **This plan.** Agreed in #1477. Open questions 1 and 2, which the
-   controller depends on, have proposed answers that PR 2 builds on; input
-   from bgrewell may revise them before Go becomes the chart default (step
-   7).
+   controller depends on, have proposed answers that PR 2 builds on, and
+   that bgrewell agreed with.
 2. **PR 1: `IPLookup` `dump` and `apply`.** The two commands, their
    messages in `module_msg.proto`, regenerated Go and Python bindings, and
    their module tests. `dump` is useful on its own: `bessctl` can show a
@@ -845,11 +847,12 @@ IPv6 routes are out of scope, as they are today.
    metrics, and the Dockerfile change that adds the binary to the pfcp
    image.
 6. **Chart change** in `sdcore-helm-charts`: a value that runs the
-   `routectl` container from the pfcp image with `/bin/routectl`, Python by
-   default. It replaces the container's command, so the two controllers
-   never run together (see "One writer" in section 4).
-7. **Validation:** parity traces, then the OnRamp and testbed runs. Then make
-   Go the chart default.
+   `routectl` container from the pfcp image with `/bin/routectl`. It
+   replaces the container's command, so the two controllers never run
+   together (see "One writer" in section 4). Merged in
+   omec-project/sdcore-helm-charts#252, which made Go the default rather
+   than waiting for step 7.
+7. **Validation:** parity traces, then the OnRamp and testbed runs.
 8. **Clean-up:** remove the `arping` sidecar once an image with the probe is
    pinned; then remove `route_control.py`, its tests, its Python
    dependencies, and the `SIGHUP` in `up4.bess`.
@@ -858,9 +861,9 @@ IPv6 routes are out of scope, as they are today.
 
 - [x] `IPLookup` reports its routes with `dump` and changes them in batches
       with `apply` (#1479).
-- [ ] `routectl` programs the same BESS graph as `route_control.py` for every
-      scenario in the parity traces, and the intended graph where the Python
-      is known to be wrong.
+- [x] `routectl` forwards as `route_control.py` does in every scenario in
+      the parity traces, and as intended where the Python is known to be
+      wrong (`TestTraces` in `pkg/routectl/bess`).
 - [ ] Each controller-side bug in the table above has a test that fails on
       the Python's behavior and passes on the Go controller's.
 - [x] A `bessd` restart, a `routectl` restart, a gateway MAC change and a

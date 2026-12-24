@@ -149,9 +149,25 @@ Implement `Adapter` from `runner.py`: construct the controller against the
 fake kernel and fake BESS client, then `start`, `deliver(message)`,
 `sighup`, `tick(seconds)` and `stop`. The fake BESS client has the `pybess`
 method names (`pause_all`, `create_module`, `connect_modules`,
-`list_modules`, `get_module_info`, ...); a Go implementation would be
-driven over a small shim that turns its gRPC calls into the same recorded
-ops.
+`list_modules`, `get_module_info`, ...).
+
+The Go controller (`cmd/routectl`) does not use the runner. `TestTraces` in
+`pkg/routectl/bess/traces_test.go` reads the scenario files itself and runs
+them against the real reconciler and BESS adapter, with a fake `bessd` behind
+gRPC:
+
+```
+go test ./pkg/routectl/bess -run TestTraces -v
+```
+
+It checks every `expect_state`, and that each next hop an `expect` lists as
+probed is probed. It does not check the other ops in an `expect`, which are
+one call per route where the Go controller sends batches. Before the last
+checkpoint it retries what `bessd` refused, as the controller's loop would, so
+that checkpoint sees where things end up. A scenario needs at least one
+`expect_state`, or there would be little to check. A step or a key it
+does not know, `bess_down` and `bess_up` among them, fails the scenario, so a
+scenario that uses a new one needs a change there too.
 
 ## Limits
 

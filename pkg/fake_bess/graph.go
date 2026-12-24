@@ -115,13 +115,18 @@ type Fault struct {
 	Method string
 	Module string
 	Cmd    string
-	Mode   FaultMode
+	// Network, if set, makes the fault refuse the next IPLookup add of a
+	// route to that network address, on its own or in an apply, whose other
+	// entries are not affected. Of the other fields, only Module and Code
+	// apply to such a fault.
+	Network netip.Addr
+	Mode    FaultMode
 	// Code is the errno a FaultRefuse answers with; 0 means EINVAL.
 	Code int32
 }
 
 func (f Fault) matches(c Call) bool {
-	return f.Method == c.Method && (f.Module == "" || f.Module == c.Module) && (f.Cmd == "" || f.Cmd == c.Cmd)
+	return !f.Network.IsValid() && f.Method == c.Method && (f.Module == "" || f.Module == c.Module) && (f.Cmd == "" || f.Cmd == c.Cmd)
 }
 
 // InjectFault fails the next RPC that matches f.
@@ -130,6 +135,23 @@ func (b *FakeBESS) InjectFault(f Fault) {
 	defer b.service.mtx.Unlock()
 
 	b.service.faults = append(b.service.faults, f)
+}
+
+// PendingFaults returns how many injected faults have not happened.
+func (b *FakeBESS) PendingFaults() int {
+	b.service.mtx.Lock()
+	defer b.service.mtx.Unlock()
+
+	return len(b.service.faults)
+}
+
+// ClearModules removes every module from the graph, as re-running the
+// pipeline script on a live daemon does before it builds the pipeline again.
+func (b *FakeBESS) ClearModules() {
+	b.service.mtx.Lock()
+	defer b.service.mtx.Unlock()
+
+	clear(b.service.graph)
 }
 
 // Calls returns every RPC sent to the module graph, in order.
@@ -218,6 +240,19 @@ func (b *fakeBessService) fault(c Call) (refused *bess_pb.Error, mode FaultMode,
 	}
 
 	return nil, 0, false
+}
+
+// refuseRoute returns the refusal that adding the route p to module meets, if
+// a fault names it.
+func (b *fakeBessService) refuseRoute(module string, p netip.Prefix) *bess_pb.Error {
+	for i, f := range b.faults {
+		if f.Network.IsValid() && f.Network == p.Addr() && (f.Module == "" || f.Module == module) {
+			b.faults = slices.Delete(b.faults, i, i+1)
+			return bessError(cmp.Or(f.Code, errnoInvalid), "fake_bess: refused %s add %s", module, p)
+		}
+	}
+
+	return nil
 }
 
 // run records the call, applies any fault, and otherwise runs op, which
@@ -483,7 +518,7 @@ func (b *fakeBessService) graphCommand(m *graphModule, req *bess_pb.CommandReque
 
 		switch m.mclass {
 		case classIPLookup:
-			data, berr = m.ipLookupCommand(req.Cmd, req.Arg)
+			data, berr = b.ipLookupCommand(m, req.Cmd, req.Arg)
 		case classUpdate:
 			berr = m.updateCommand(req.Cmd, req.Arg)
 		default:
@@ -521,7 +556,7 @@ func (m *graphModule) updateCommand(cmd string, arg *anypb.Any) *bess_pb.Error {
 	return nil
 }
 
-func (m *graphModule) ipLookupCommand(cmd string, arg *anypb.Any) (*anypb.Any, *bess_pb.Error) {
+func (b *fakeBessService) ipLookupCommand(m *graphModule, cmd string, arg *anypb.Any) (*anypb.Any, *bess_pb.Error) {
 	switch cmd {
 	case addCmd:
 		a := &bess_pb.IPLookupCommandAddArg{}
@@ -529,7 +564,7 @@ func (m *graphModule) ipLookupCommand(cmd string, arg *anypb.Any) (*anypb.Any, *
 			return nil, bessError(errnoInvalid, "%v", err)
 		}
 
-		return nil, m.ipLookupAdd(a)
+		return nil, b.ipLookupAdd(m, a)
 	case deleteCmd:
 		a := &bess_pb.IPLookupCommandDeleteArg{}
 		if err := arg.UnmarshalTo(a); err != nil {
@@ -571,7 +606,7 @@ func (m *graphModule) ipLookupCommand(cmd string, arg *anypb.Any) (*anypb.Any, *
 		}
 
 		for _, add := range a.Adds {
-			resp.Adds = append(resp.Adds, okOr(m.ipLookupAdd(add)))
+			resp.Adds = append(resp.Adds, okOr(b.ipLookupAdd(m, add)))
 		}
 
 		data, err := anypb.New(resp)
@@ -612,7 +647,7 @@ func parsePrefix(addr string, bits uint64) (netip.Prefix, *bess_pb.Error) {
 	return p, nil
 }
 
-func (m *graphModule) ipLookupAdd(a *bess_pb.IPLookupCommandAddArg) *bess_pb.Error {
+func (b *fakeBessService) ipLookupAdd(m *graphModule, a *bess_pb.IPLookupCommandAddArg) *bess_pb.Error {
 	p, berr := parsePrefix(a.Prefix, a.PrefixLen)
 	if berr != nil {
 		return berr
@@ -620,6 +655,10 @@ func (m *graphModule) ipLookupAdd(a *bess_pb.IPLookupCommandAddArg) *bess_pb.Err
 
 	if a.Gate >= MaxGates && a.Gate != BuiltinDropGate {
 		return bessError(errnoInvalid, "Invalid gate: %d", a.Gate)
+	}
+
+	if berr := b.refuseRoute(m.name, p); berr != nil {
+		return berr
 	}
 
 	if p.Bits() == 0 {
