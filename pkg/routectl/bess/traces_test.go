@@ -141,9 +141,35 @@ func (s *traceStep) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// opLengths is how many elements each op in an expect block has, its name
+// included: OP_ARITY in the Python runner.
+var opLengths = map[string]int{
+	"create_module": 4, "connect": 5, "disconnect": 3, "destroy_module": 2, "module_command": 4,
+	"pause": 1, "resume": 1, "reconnect": 1, "list_modules": 1, "get_module_info": 2,
+	"probe": 2, "sleep": 2, "error": 2,
+}
+
+// checkOps refuses ops that are not in opLengths. The replay checks only the
+// probes, and would pass over a misspelled one.
+func checkOps(ops [][]any) error {
+	for _, op := range ops {
+		if len(op) == 0 {
+			return errors.New("an op is empty")
+		}
+
+		name, _ := op[0].(string)
+		if want, ok := opLengths[name]; !ok || len(op) != want {
+			return fmt.Errorf("op %v is unknown or has the wrong length", op)
+		}
+	}
+
+	return nil
+}
+
 // checkSteps refuses steps the replay would not run in full, by the rules of
 // the Python runner's validate_trace: each step is one input or one
-// checkpoint, and the last is a checkpoint.
+// checkpoint, the ops in an expect are known, and the last step is a
+// checkpoint.
 func checkSteps(steps []traceStep) error {
 	if len(steps) == 0 {
 		return errors.New("no steps")
@@ -152,6 +178,10 @@ func checkSteps(steps []traceStep) error {
 	for i := range steps {
 		if n := steps[i].actions; n != 1 {
 			return fmt.Errorf("step %d has %d inputs and checkpoints, not one", i, n)
+		}
+
+		if err := checkOps(steps[i].Expect); err != nil {
+			return fmt.Errorf("step %d: %w", i, err)
 		}
 	}
 
@@ -399,6 +429,12 @@ func TestCheckSteps(t *testing.T) {
 		{"a zero input and a checkpoint in one step", `[{"tick": 0, "expect_state": {}}]`, false},
 		{"a null input and a checkpoint in one step", `[{"route_add": null, "expect_state": {}}]`, false},
 		{"a step that does nothing", `[{"note": "nothing"}, {"expect": []}]`, false},
+		{"known ops", `[{"expect": [["probe", "10.2.0.1"], ["pause"]]}]`, true},
+		{"a misspelled op", `[{"expect": [["prob", "10.2.0.1"]]}]`, false},
+		{"an op that is too short", `[{"expect": [["probe"]]}]`, false},
+		{"an op that is too long", `[{"expect": [["probe", "10.2.0.1", "core"]]}]`, false},
+		{"an op whose name is not a string", `[{"expect": [[1, "10.2.0.1"]]}]`, false},
+		{"an empty op", `[{"expect": [[]]}]`, false},
 		{"no checkpoint at the end", `[{"expect": []}, {"start": true}]`, false},
 		{"no steps", `[]`, false},
 	} {
@@ -638,7 +674,7 @@ func (r *replay) checkProbes(t *testing.T, what string, expect [][]any) {
 	}
 
 	for _, op := range expect {
-		if len(op) != 2 || op[0] != "probe" {
+		if op[0] != "probe" {
 			continue
 		}
 
