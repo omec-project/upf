@@ -15,7 +15,7 @@ architecture, making use of the PFCP protocol for the communication between
 SMF (5G) / SPGW-C (4G) and UPF.
 
 This UPF implementation is actively used as part of the
-[Aether platform](https://opennetworking.org/aether/) in conjunction with the
+[Aether platform](https://aetherproject.org/) in conjunction with the
 SD-Core mobile core control plane.
 
 ### Table Of Contents
