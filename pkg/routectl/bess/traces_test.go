@@ -180,7 +180,8 @@ type traceModule struct {
 	} `json:"arg"`
 }
 
-// A traceLink is written [from, output gate, to, input gate].
+// A traceLink is written [from, output gate, to, input gate]. The input gate
+// must be 0, the only one the modules here have.
 type traceLink struct {
 	from string
 	gate uint64
@@ -190,7 +191,28 @@ type traceLink struct {
 func (l *traceLink) UnmarshalJSON(data []byte) error {
 	var igate uint64
 
-	return json.Unmarshal(data, &[]any{&l.from, &l.gate, &l.to, &igate})
+	// Unmarshal takes an array of any length.
+	fields := []any{&l.from, &l.gate, &l.to, &igate}
+	want := len(fields)
+
+	var items []json.RawMessage
+	if err := json.Unmarshal(data, &items); err != nil {
+		return err
+	}
+
+	if len(items) != want {
+		return fmt.Errorf("link %s has %d items, not %d", data, len(items), want)
+	}
+
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+
+	if igate != 0 {
+		return fmt.Errorf("link %s has input gate %d, not 0", data, igate)
+	}
+
+	return nil
 }
 
 type traceError struct {
@@ -228,7 +250,10 @@ func (d *destination) UnmarshalJSON(data []byte) error {
 		To     string `json:"to"`
 	}
 
-	err := json.Unmarshal(data, &hop)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+
+	err := dec.Decode(&hop)
 	*d = toMAC(hop.DstMAC, hop.To)
 
 	return err
@@ -390,10 +415,35 @@ func TestCheckSteps(t *testing.T) {
 	}
 }
 
-func TestStepRefusesUnknownKey(t *testing.T) {
+func TestStepRefusesBadShape(t *testing.T) {
+	for _, tc := range []struct{ name, step string }{
+		{"an unknown key", `{"expect": [], "link_down": 3}`},
+		{"an unknown key in a destination", `{"expect_state": {"forwarding": {"coreRoutes": {"0.0.0.0/0": {"dst_mac": "aa:bb:cc:00:00:02", "to": "coreMerge", "gate": 1}}}}}`},
+		{"a short link", `{"bess_seed": {"links": [["coreRoutes", 0, "coreMerge"]]}}`},
+		{"a long link", `{"bess_seed": {"links": [["coreRoutes", 0, "coreMerge", 0, 0]]}}`},
+		{"a link to another input gate", `{"bess_seed": {"links": [["coreRoutes", 0, "coreMerge", 1]]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var step traceStep
+			if err := json.Unmarshal([]byte(tc.step), &step); err == nil {
+				t.Errorf("%s was accepted", tc.step)
+			}
+		})
+	}
+}
+
+// neigh_unresolved leaves the neighbor without a MAC, even if it gives one.
+func TestReplayUnresolvedNeighbor(t *testing.T) {
 	var step traceStep
-	if err := json.Unmarshal([]byte(`{"expect": [], "link_down": 3}`), &step); err == nil {
-		t.Error("a step with an unknown key was accepted")
+	if err := json.Unmarshal([]byte(`{"neigh_unresolved": {"dst": "10.2.0.1", "lladdr": "aa:bb:cc:00:00:02", "ifindex": 3}}`), &step); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newReplay(t, traceKernel{Links: map[int]string{3: ifaces[1]}})
+	r.input(t, "the step", step)
+
+	if n := r.kernel.Neighbors; len(n) != 1 || n[0].MAC != nil || n[0].State != routectl.NeighIncomplete {
+		t.Errorf("the kernel has neighbors %+v, want one without a MAC", n)
 	}
 }
 
@@ -510,7 +560,10 @@ func (r *replay) input(t *testing.T, what string, s traceStep) {
 	case s.NeighChange != nil:
 		r.tables.setNeighbor(*s.NeighChange)
 	case s.NeighUnresolved != nil:
-		r.tables.setNeighbor(*s.NeighUnresolved)
+		// Unresolved, even if the step gives a MAC.
+		n := *s.NeighUnresolved
+		n.Lladdr = ""
+		r.tables.setNeighbor(n)
 	case s.NeighDel != nil:
 		r.tables.deleteNeighbor(t, what, *s.NeighDel)
 	case s.BessReload != nil:
