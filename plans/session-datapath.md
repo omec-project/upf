@@ -1,0 +1,373 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Linux Foundation
+SPDX-License-Identifier: Apache-2.0
+-->
+# Programming sessions by desired state (#1292, phases 2 and 3)
+
+## Objective
+
+Replace `SendMsgToUPF`, which sends the datapath a list of rules to add,
+modify or delete, with one call that says what a session's traffic should get:
+
+```go
+result := datapath.Apply(ctx, session)
+```
+
+The datapath works out which table entries to write and which to remove, and
+remembers what it wrote. Establishing a session, modifying it, undoing a
+refused modification and deleting it all become this one call.
+
+This covers phases 2 and 3 of #1292: a session model that depends on neither
+PFCP nor BESS, and a datapath interface that takes it. It also lays the ground
+for phase 5, desired and applied state.
+
+The code this plan describes is main at `0e2c4a84`.
+
+## Background and current state
+
+### How a session reaches BESS
+
+The PFCP handlers parse rules into `pdr`, `far` and `qer` values and pass lists
+of them to the datapath (`pfcpiface/datapath.go`). BESS keeps them in four
+tables:
+
+| Table | Module | Key | Written for |
+|---|---|---|---|
+| `pdrLookup` | `WildcardMatch` | the packet fields a PDR matches, and their masks | each PDR, once per port range it expands to |
+| `farLookup` | `ExactMatch` | session, FAR ID | each FAR |
+| `appQERLookup` | `Qos` | direction, session, QER ID | each application QER, in both directions |
+| `sessionQERLookup` | `Qos` | direction, session | the session QER, in both directions |
+
+The entry of a PDR holds one QER ID, the first in its list. A packet is looked up in
+`pdrLookup`, then in `appQERLookup` by that ID, then in `sessionQERLookup`, then
+in `farLookup`. A miss in `sessionQERLookup` passes the packet on; a miss in
+any of the others drops it.
+
+### The problem: a list of commands does not say what is left behind
+
+A rule's key can change while its ID stays the same: the key of a PDR is what it
+matches, and the table of a QER depends on whether it is the session QER. Writing the
+new version does not remove the old entry. Nor does a write that was refused, or
+never answered, say which of its entries BESS holds.
+
+So every caller has to work out what earlier commands may have left behind. Most
+of `handleSessionModificationRequest` does this, and nine fixes merged since
+September each closed one more case: #1290, #1294, #1299, #1300, #1303, #1305,
+#1311, #1315 and #1322. The machinery they left is spread over the session code:
+
+- the rollback, which removes what the message created or moved, then rewrites
+  everything the session had, in that order;
+- `heldVersions`, `remarked`, `withPDRs` and `withQERs`, which choose what a
+  modification writes;
+- `occupiesSameEntryAs`, `holdsPDREntry` and `holdsQEREntry`, which repeat outside
+  `bess.go` how it builds its keys;
+- `PFCPSession.unconfirmed`, `rulesToRemove` and `quotaGateUnconfirmed`, which
+  record what BESS may hold.
+
+Two cases are still open. Both were reproduced on `0e2c4a84` by driving the PFCP
+handlers and the real `bess` type against an in-memory copy of the tables:
+
+| Case | What is left in BESS after the session is deleted |
+|---|---|
+| An Update PDR changes what the PDR matches, such as its UE address or filter | The old `pdrLookup` entry of the PDR. Until then it also goes on matching the old traffic |
+| A modification makes another QER the session QER | The old `appQERLookup` entries of the new session QER, one per direction |
+
+Nothing removes these until the agent restarts and clears the tables. An old PDR
+entry can match again if its UE address is given to another session. It then
+points to a FAR that is gone, so the packets it wins are dropped.
+
+### What BESS can and cannot report
+
+Route control reads its routes back from BESS and keeps no state of its own
+(`plans/route-control-go.md`). Sessions cannot work that way today:
+
+- `Qos` has no command that lists its entries.
+- `WildcardMatch` and `ExactMatch` do (`get_runtime_config`), but only the whole
+  table, for every session, which is too much to read for each PFCP message.
+
+The agent therefore has to remember what it wrote. It is the only writer of these
+tables and clears them when it starts (`clearState`), so its record and the
+tables start out in step.
+
+## Relation to #1292
+
+**Where it follows #1292:**
+
+- PFCP rules are compiled to a session model, and that model to BESS commands
+  (its sections 1 and 6).
+- `SendMsgToUPF` and `upfMsgType` go (section 2).
+- A result separates applied, refused and unknown (section 7).
+- What was applied is kept apart from what is wanted (section 8).
+
+**Where it departs, and why:**
+
+| #1292 | This plan | Why |
+|---|---|---|
+| `ApplySession` and `DeleteSession` | `Apply` only; an empty session is a deletion | Removing every entry is the same work as removing some, with the same outcomes |
+| Desired and applied programs, and generations, in the session | The applied record is inside the BESS adapter | Only the adapter knows what an entry is; callers have no use for the record |
+| One `ApplyStatus` | Two facts: refused, and unanswered | A batch can be both, and the handlers act on each |
+| Packages under `internal/`, moved first (phase 1) | `pkg/datapath`, with `bess.go` moved last | Matches `pkg/routectl`; moving a file that others are changing is cheapest once the interface is small |
+
+A `SessionService` between the PFCP handlers and the datapath (section 4), a
+reconcile loop (phase 5) and pipeline construction (phase 7) are not in this
+plan.
+
+## Design
+
+### 1. The session model
+
+`pkg/datapath` holds plain values, with no PFCP or BESS types:
+
+```go
+// A Session is what the datapath should do with one PFCP session's traffic.
+type Session struct {
+    ID   SessionID // the UP F-SEID
+    PDRs []PDR
+    FARs []FAR
+    QERs []QER
+}
+```
+
+- `PDR` has its ID, precedence, match, whether to remove the outer header, its FAR,
+  its QERs in the order the control plane gave them, and `Blocked`.
+- `FAR` has its ID, action (forward, drop or buffer), destination side, outer
+  header if any, and `Duplicate`.
+- `QER` has its ID, QoS flow ID, gate for each direction, and rates.
+
+`Blocked` stops the traffic of a PDR whatever its QERs say. It replaces the quota
+gate: the usage code knows which PDRs a used-up quota stops, and the adapter
+knows which entry to close for that.
+
+Details that only PFCP needs stay in `pfcpiface`: which fields an Update carried,
+CHOOSE IDs, network instances, URRs, and whether duplication was asked for by the
+control plane or by interception tasking. So does the end marker, which is a
+packet to send, not state.
+
+### 2. One call
+
+```go
+type Programmer interface {
+    // Apply makes the datapath hold exactly the entries s calls for. A session
+    // with no rules is removed. Entries already in place are not written again.
+    Apply(ctx context.Context, s Session) Result
+}
+
+// A Result says what happened to the commands an Apply sent. Both can be true.
+type Result struct {
+    Refused    bool // BESS declined at least one
+    Unanswered bool // at least one got no answer, and may still take effect
+}
+```
+
+After any result, calling `Apply` again with the same session retries only what
+is not known to be in place.
+
+Handlers use it like this:
+
+| Handler | Calls | On refusal |
+|---|---|---|
+| Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request |
+| Modification | `Apply(new)` | `Apply(old)`, and refuse the request |
+| Deletion | `Apply` of the empty session | Keep the session, and refuse the request |
+| Association release | `Apply` of the empty session, again if unanswered | Report it and go on, as today |
+| Quota poll | `Apply(session)` | Try again at the next poll, as today |
+
+The rules for answering PFCP do not change. A refusal is answered as a rejection.
+An unanswered write alone is answered as accepted, except for a deletion, which is
+refused so the control plane retries. A UE address goes back to the pool only once
+the session's entries are known to be gone.
+
+### 3. Entries, the diff and the record
+
+Inside the BESS adapter:
+
+1. **Compile** the session to entries: a map from table and key to value. This is
+   a pure function, and the only place that knows how a rule becomes entries. If
+   two PDRs of a session have the same key, the one with the higher precedence
+   wins, then the lower ID; today they race.
+2. **Compare** it with the session's record. An entry is written if its recorded
+   value differs or is unknown. A recorded key the session no longer calls for is
+   deleted.
+3. **Send** the writes, then the deletions if no write was refused, as a
+   modification does today. Each stage is sent concurrently and has the current
+   one-second limit.
+4. **Record** each answer. A write that BESS took is recorded with its value.
+   Anything else is recorded as unknown. An answered deletion drops the entry; "not
+   found" counts as deleted, as it does now.
+
+The record replaces every item in the list under "The problem" above. For
+example, undoing a refused modification needs no ordering rule: `Apply(old)`
+deletes only keys the old session does not use, so it cannot remove an entry that
+it is also restoring.
+
+Two rules for the implementation:
+
+- `Apply` waits for every command it sent to return, instead of giving up on them
+  as `GRPCJoin` can. The context ends them at the time limit. Without this, a late
+  answer could update the record after the next `Apply` has read it.
+- `Apply` calls for one session run one at a time, under a lock in the adapter.
+
+Skipping unchanged entries has one visible effect: a modification no longer
+restarts the meter of a QER it did not change.
+
+`upf_datapath_write_duration_seconds` keeps its labels: an `Apply` counts as an add
+if the record was empty, a delete if the session is, and a modify otherwise. A
+modification that removes rules is then one modify, where today it is a modify and a
+delete.
+
+**Cost.** The record holds one key and value per entry. Its size is of the order
+of the rules the session store already keeps (a `pdr` value is 184 bytes and each
+session allocates room for ten). PR 3 measures it, along with the time to compile
+and compare.
+
+### 4. Lawful interception
+
+Interception tasking changes FARs outside any PFCP message. This code has two
+requirements that the new call has to keep:
+
+- **Its writes leave no trace** in the general log or in
+  `upf_datapath_write_duration_seconds`. The quiet marker is already carried in
+  the context (`withoutGeneralLog`), so `Apply` takes it from there, for both.
+- **A pass must not undo a newer modification.** Today it pushes only the FARs it
+  changed, from a copy of the session that may be old. `Apply` takes the whole
+  session, so an old copy could put back old PDRs. The pass therefore has to read
+  the session again once it holds the session's lock (`lockSession`), and set
+  `Duplicate` on that copy.
+
+Its own record of which FARs are duplicating stays as it is. It answers questions
+from the administration function, which this plan does not touch.
+
+### 5. The other BESS users
+
+`Datapath` keeps its slice, end marker, connection and setup methods until the
+last step. The metrics interfaces were split off in #1432. Three other parts of
+`pfcpiface` use BESS protobuf types directly: the usage monitor, the session
+statistics, and interception's shipper and drop monitor. They get small
+interfaces with plain types when `bess.go` moves.
+
+## Alternatives considered
+
+**Pass the old and the new session: `Apply(ctx, old, new)`.** The adapter would
+keep nothing. But the old session does not say what a refused or unanswered write
+left, so the callers would still have to track it.
+
+**Read the tables back from BESS.** This needs a list command in `Qos`, and a way
+to ask all three modules about one session. It is the better answer after a
+`bessd` restart, and can be added behind `Apply` later. It is not needed to fix
+the problems above.
+
+**Fix the two open cases in the current code.** Each is a small change: add the
+old keys to a modification's deletions. That would be the tenth and eleventh fix
+of the same kind, and the rollback would have to learn about both.
+
+**Write every entry on each modification, without comparing.** Simpler, but it
+restarts every meter in the session on each message, and still needs a record to
+know what to delete.
+
+## Open questions
+
+1. **A PDR whose only QER is the session QER.** Its entry names that QER, which has
+   no `appQERLookup` entry, so its packets are dropped. If the QER was an
+   application QER earlier, the entry it left behind lets them through. So today
+   the outcome depends on the session's history. Removing that leftover entry
+   without answering this question would stop traffic that passes now.
+
+   *Proposed:* write an `appQERLookup` entry for it that carries the QoS flow ID and
+   passes traffic on without metering it. The session QER then applies the rate. This
+   is what the control plane asked for, and it depends only on the session's rules.
+
+2. **Choosing the session QER.** `MarkSessionQer` picks the QER that every PDR
+   shares, with no guaranteed rate and the highest uplink rate. When a
+   modification leaves no such QER, the old choice stays.
+
+   *Proposed:* move the choice into the adapter, since the two meter tables are a
+   BESS detail, and make it from the current rules each time. If no QER qualifies,
+   there is no session QER, and each one is an application QER.
+
+3. **A write that lands late.** A write that got no answer may take effect after a
+   later deletion of the same entry has been answered. The establishment handler
+   allows for this: it keeps the session, and releasing the association deletes its
+   rules again. The deletion handler does not.
+
+   *Proposed:* an entry whose last write went unanswered stays in the record after
+   its first deletion, and goes only after a second `Apply` deletes it again. The
+   cost is that deleting a session right after an unanswered write is refused once,
+   and succeeds when the control plane retries.
+
+   Is there a control plane that does not retry a refused deletion? If so, the
+   handler could make the second attempt itself.
+
+## Testing
+
+**Session scenarios.** The first PR adds tests that send PFCP messages to the
+handlers, with the real BESS adapter and `fake_bess` behind them, and compare the
+four tables with what is expected after each message. They run on today's code
+first. The two open cases are recorded there as known differences, as the route
+control scenarios do for the Python.
+
+**History does not matter.** One property covers most of this plan: after any
+accepted sequence of messages, the tables hold what a new session with the same
+rules would have written. A test generates random sequences, with refused and
+unanswered commands among them, and checks this once a clean `Apply` has
+succeeded. Deleting the session must leave the tables empty. Until PR 5, sequences
+that change the session QER are left out, because the old choice can stay.
+
+**Pure functions.** Compiling and comparing need no BESS, so they are tested with
+tables of cases. The existing tests of rule translation move to them.
+
+**Existing tests.** 21 test files use `SendMsgToUPF`, many to check the order of
+the rollback's calls. Each PR moves the ones for the handler it changes. Tests of
+call order are replaced by checks of the resulting tables; what the tests say
+about PFCP answers and UE addresses must stay the same.
+
+**Hardware.** PRs 3 and 4 change how every session is programmed, so each is
+compared with main on [upf-testbed](https://github.com/andybavier/upf-testbed),
+with the unary and linerate suites.
+
+## Delivery sequence
+
+Each step leaves the agent working and can be released.
+
+1. **This plan.**
+2. **PR 1: session scenarios** on the current code. Tests only.
+3. **PR 2: the session model.** `pkg/datapath` types, and `bess.go` translating
+   from them. The handlers and `SendMsgToUPF` stay. No change in behavior.
+4. **PR 3: `Apply`.** Compiling, comparing and the record, used by establishment,
+   deletion and association release. `SendMsgToUPF` writes through the same record, so
+   the handlers can move one at a time. Compiling includes the answer to open
+   question 1, so no traffic depends on a leftover entry when PR 4 removes them.
+5. **PR 4: modification.** The rollback and its helpers go. This fixes the two open
+   cases.
+6. **PR 5: quota gates and the session QER.** The quota code sets `PDR.Blocked`, and
+   the adapter chooses the session QER (open question 2). They go together because
+   today's quota code depends on that choice.
+7. **PR 6: lawful interception.**
+8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`.
+9. **PR 8: move the adapter** to `pkg/datapath/bess`, with plain types for its other
+   users and `Start` and `Close` in place of `SetUpfInfo` and `Exit`.
+
+Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 5.
+
+## Risks
+
+- **Other work in the same files.** `messages_session.go` and `bess.go` changed in
+  11 and 16 commits in the last two months. The PRs are kept small and each covers
+  one handler, so a conflict stays local. PR 8, which moves files, waits for a quiet
+  moment.
+- **A wrong record.** If the record says an entry is in place and it is not,
+  `Apply` will not write it. Today a modification rewrites the rules it names, which
+  can hide such a fault. The random-sequence test is aimed at this.
+- **A `bessd` restart.** BESS comes back empty while the record is full. Sessions
+  are lost today as well, since nothing programs them again, but modifying one
+  would now write only what changed. On reconnecting, the adapter marks every entry
+  unknown, so the next `Apply` of a session writes all of it. PR 3 includes this.
+
+## Definition of done
+
+- [ ] `SendMsgToUPF`, `SendMsgToUPFWithCompletion` and `upfMsgType` are gone.
+- [ ] The PFCP handlers contain no rollback ordering and no knowledge of BESS keys.
+- [ ] After any accepted sequence of messages, the tables match those of a new
+      session with the same rules, and deleting the session leaves none of its
+      entries.
+- [ ] No file in `pfcpiface` imports `bess_pb`.
+- [ ] The unary and linerate suites match main on hardware.
