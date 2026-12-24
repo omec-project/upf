@@ -72,23 +72,25 @@ type traceNeighbor struct {
 }
 
 // A traceStep is one input or one checkpoint. Decoding refuses a key that is
-// not here, so that a kind of step this test can't run fails it.
+// not here, so that a kind of step this test can't run fails it. As in the
+// Python runner, the key alone makes a step what it is: "start" starts the
+// controller whatever its value.
 type traceStep struct {
-	Start           bool           `json:"start"`
-	Sighup          bool           `json:"sighup"`
-	Tick            float64        `json:"tick"`
-	RouteAdd        *traceRoute    `json:"route_add"`
-	RouteDel        *traceRoute    `json:"route_del"`
-	NeighAdd        *traceNeighbor `json:"neigh_add"`
-	NeighChange     *traceNeighbor `json:"neigh_change"`
-	NeighUnresolved *traceNeighbor `json:"neigh_unresolved"`
-	NeighDel        *traceNeighbor `json:"neigh_del"`
-	BessReload      bool           `json:"bess_reload"`
-	BessRestart     bool           `json:"bess_restart"`
-	BessSeed        *traceSeed     `json:"bess_seed"`
-	BessError       *traceError    `json:"bess_error"`
-	Expect          [][]any        `json:"expect"`
-	ExpectState     *traceState    `json:"expect_state"`
+	Start           json.RawMessage `json:"start"`
+	Sighup          json.RawMessage `json:"sighup"`
+	Tick            *float64        `json:"tick"`
+	RouteAdd        *traceRoute     `json:"route_add"`
+	RouteDel        *traceRoute     `json:"route_del"`
+	NeighAdd        *traceNeighbor  `json:"neigh_add"`
+	NeighChange     *traceNeighbor  `json:"neigh_change"`
+	NeighUnresolved *traceNeighbor  `json:"neigh_unresolved"`
+	NeighDel        *traceNeighbor  `json:"neigh_del"`
+	BessReload      json.RawMessage `json:"bess_reload"`
+	BessRestart     json.RawMessage `json:"bess_restart"`
+	BessSeed        *traceSeed      `json:"bess_seed"`
+	BessError       *traceError     `json:"bess_error"`
+	Expect          [][]any         `json:"expect"`
+	ExpectState     *traceState     `json:"expect_state"`
 
 	// Not used: what the Python does today, and how to compare calls.
 	ExpectPython      json.RawMessage `json:"expect_python"`
@@ -395,6 +397,34 @@ func TestStepRefusesUnknownKey(t *testing.T) {
 	}
 }
 
+// An input with a zero value is still delivered.
+func TestReplayZeroInputs(t *testing.T) {
+	for _, tc := range []struct {
+		step       string
+		reconciles bool
+	}{
+		{`{"start": false}`, true},
+		{`{"sighup": false}`, true},
+		{`{"tick": 0}`, true},
+		{`{"bess_reload": false}`, false},
+		{`{"bess_restart": false}`, false},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			var step traceStep
+			if err := json.Unmarshal([]byte(tc.step), &step); err != nil {
+				t.Fatal(err)
+			}
+
+			r := newReplay(t, traceKernel{})
+			r.input(t, "the step", step)
+
+			if got := r.last != nil; got != tc.reconciles {
+				t.Errorf("reconciled: %v, want %v", got, tc.reconciles)
+			}
+		})
+	}
+}
+
 // A scenario may check the state before the controller starts.
 func TestReplayBeforeStart(t *testing.T) {
 	newReplay(t, traceKernel{}).run(t, []traceStep{
@@ -468,9 +498,9 @@ func (r *replay) input(t *testing.T, what string, s traceStep) {
 	t.Helper()
 
 	switch {
-	case s.Start, s.Sighup:
-	case s.Tick > 0:
-		r.now = r.now.Add(time.Duration(s.Tick * float64(time.Second)))
+	case s.Start != nil, s.Sighup != nil:
+	case s.Tick != nil:
+		r.now = r.now.Add(time.Duration(*s.Tick * float64(time.Second)))
 	case s.RouteAdd != nil:
 		r.tables.addRoute(*s.RouteAdd)
 	case s.RouteDel != nil:
@@ -483,10 +513,10 @@ func (r *replay) input(t *testing.T, what string, s traceStep) {
 		r.tables.setNeighbor(*s.NeighUnresolved)
 	case s.NeighDel != nil:
 		r.tables.deleteNeighbor(t, what, *s.NeighDel)
-	case s.BessReload:
+	case s.BessReload != nil:
 		r.reload()
 		return
-	case s.BessRestart:
+	case s.BessRestart != nil:
 		r.restart(t)
 		return
 	case s.BessSeed != nil:
