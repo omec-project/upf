@@ -41,7 +41,6 @@ NUM_VMS = int($BESS_VMS!'1')
 NUM_VPORTS = int($BESS_PORTS!'2')
 NUM_QUEUES = int($BESS_QUEUES!'1')
 
-# QEMU 2.8 supports up to 1024, older versions are hardcoded with 256
 QSIZE = int($BESS_QSIZE!'1024')
 
 bess.add_worker(wid=0, core=0)
@@ -76,4 +75,4 @@ for i in range(NUM_VMS):
             qinc -> QueueOut(port=p, qid=k)
             qinc.attach_task(parent='nf_to_host')
 
-print('Now you can run either launch_vm.py or launch_container.py')
+print('Now you can run launch_container.py')
