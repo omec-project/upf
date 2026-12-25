@@ -53,8 +53,9 @@ RUN PLUGINS=$(find "$PLUGINS_DIR" -mindepth 1 -maxdepth 1 -type d) && \
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Copyright notices of the sources, shipped with the license texts in the image
-RUN mkdir -p /licenses && \
-    grep -rhIoE '(SPDX-FileCopyrightText:|Copyright) .*[0-9]{4}.*' /bess \
+RUN --mount=type=bind,source=conf,target=/conf \
+    mkdir -p /licenses && \
+    grep -rhIoE '(SPDX-FileCopyrightText:|Copyright)[ (].*[0-9]{4}.*' /bess /conf \
         > /licenses/COPYRIGHTS.txt && \
     sed -i 's/[[:space:]]*$//' /licenses/COPYRIGHTS.txt && \
     sort -u -o /licenses/COPYRIGHTS.txt /licenses/COPYRIGHTS.txt && \
@@ -142,7 +143,7 @@ COPY --from=bess-build /usr/bin/protoc /usr/local/bin/
 COPY --from=bess-build /usr/include/google/protobuf /usr/local/include/google/protobuf
 COPY conf /opt/bess/bessctl/conf
 COPY LICENSE /licenses/Apache-2.0.txt
-COPY LICENSES/BSD-3-Clause.txt /licenses/
+COPY LICENSES/Artistic-1.0-Perl.txt LICENSES/BSD-3-Clause.txt LICENSES/MIT.txt /licenses/
 COPY bess/COPYING /licenses/BESS-COPYING.txt
 COPY --from=bess-build /licenses/ /licenses/
 RUN python3 -m venv /opt/bess/venv && \
@@ -178,7 +179,7 @@ LABEL org.opencontainers.image.source="${VCS_URL}" \
     org.opencontainers.image.description="Aether 5G Core UPF-BESS Network Function" \
     org.opencontainers.image.authors="Aether SD-Core <dev@lists.aetherproject.org>" \
     org.opencontainers.image.vendor="Aether Project" \
-    org.opencontainers.image.licenses="Apache-2.0 AND BSD-3-Clause AND MIT" \
+    org.opencontainers.image.licenses="Apache-2.0 AND BSD-3-Clause AND (MIT OR Artistic-1.0-Perl)" \
     org.opencontainers.image.documentation="https://docs.sd-core.aetherproject.org/"
 
 ENV PATH="/opt/bess/venv/bin:${PATH}"
@@ -279,8 +280,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/pfcpiface ./cmd/pfcpiface && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/routectl ./cmd/routectl
 # Copyright notices of the sources, shipped with the license texts in the image
-RUN mkdir -p /licenses && \
-    grep -rhIoE '(SPDX-FileCopyrightText:|Copyright) .*[0-9]{4}.*' cmd logger pfcpiface pkg \
+RUN --mount=type=bind,source=conf,target=/conf \
+    mkdir -p /licenses && \
+    grep -rhIoE '(SPDX-FileCopyrightText:|Copyright)[ (].*[0-9]{4}.*' cmd logger pfcpiface pkg /conf \
         > /licenses/COPYRIGHTS.txt && \
     sed -i 's/[[:space:]]*$//' /licenses/COPYRIGHTS.txt && \
     sort -u -o /licenses/COPYRIGHTS.txt /licenses/COPYRIGHTS.txt

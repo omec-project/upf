@@ -46,7 +46,7 @@ VM_MEM_SOCKET = int(os.getenv("VM_MEM_SOCKET", "0"))
 
 HUGEPAGES_PATH = os.getenv("HUGEPAGES_PATH", "/dev/hugepages")
 
-# "io retry" gives better throughput as the VM will not touch the packet
+# "io retry" gives better throughput as the container will not touch the packet
 # payload, but it is somewhat unrealistic...
 FWD_MODE = os.getenv("FWD_MODE", "macswap retry")
 
