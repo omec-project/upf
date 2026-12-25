@@ -76,4 +76,4 @@ for i in range(NUM_VMS):
             qinc -> QueueOut(port=p, qid=k)
             qinc.attach_task(parent='nf_to_host')
 
-print('Now you can run either launch_vm.py or launch_container.py')
+print('Now you can run launch_container.py')

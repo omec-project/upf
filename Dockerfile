@@ -52,6 +52,13 @@ RUN PLUGINS=$(find "$PLUGINS_DIR" -mindepth 1 -maxdepth 1 -type d) && \
     cp -a core/pb /pb
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Copyright notices of the sources, shipped with the license texts in the image
+RUN mkdir -p /licenses && \
+    grep -rhIoE '(SPDX-FileCopyrightText:|Copyright) .*[0-9]{4}.*' /bess \
+        > /licenses/COPYRIGHTS.txt && \
+    sed -i 's/[[:space:]]*$//' /licenses/COPYRIGHTS.txt && \
+    sort -u -o /licenses/COPYRIGHTS.txt /licenses/COPYRIGHTS.txt && \
+    sed '/\*\//q' core/utils/http_parser.h > /licenses/http_parser-MIT.txt
 RUN mkdir -p /staging/lib && \
     for lib in $(ldd /bin/bessd 2>/dev/null | grep -E '/usr/(local/)?lib' | awk '{print $3}'); do \
       cp -aL "${lib}"* /staging/lib/ 2>/dev/null || true; \
@@ -134,6 +141,10 @@ COPY --from=bess-build /protobuf /bess/protobuf
 COPY --from=bess-build /usr/bin/protoc /usr/local/bin/
 COPY --from=bess-build /usr/include/google/protobuf /usr/local/include/google/protobuf
 COPY conf /opt/bess/bessctl/conf
+COPY LICENSE /licenses/Apache-2.0.txt
+COPY LICENSES/BSD-3-Clause.txt /licenses/
+COPY bess/COPYING /licenses/BESS-COPYING.txt
+COPY --from=bess-build /licenses/ /licenses/
 RUN python3 -m venv /opt/bess/venv && \
     /opt/bess/venv/bin/pip install --no-cache-dir --require-hashes -r requirements.txt && \
     /opt/bess/venv/bin/pip check
@@ -167,7 +178,7 @@ LABEL org.opencontainers.image.source="${VCS_URL}" \
     org.opencontainers.image.description="Aether 5G Core UPF-BESS Network Function" \
     org.opencontainers.image.authors="Aether SD-Core <dev@lists.aetherproject.org>" \
     org.opencontainers.image.vendor="Aether Project" \
-    org.opencontainers.image.licenses="Apache-2.0" \
+    org.opencontainers.image.licenses="Apache-2.0 AND BSD-3-Clause AND MIT" \
     org.opencontainers.image.documentation="https://docs.sd-core.aetherproject.org/"
 
 ENV PATH="/opt/bess/venv/bin:${PATH}"
@@ -267,6 +278,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/pfcpiface ./cmd/pfcpiface && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" $GOFLAGS -o /bin/routectl ./cmd/routectl
+# Copyright notices of the sources, shipped with the license texts in the image
+RUN mkdir -p /licenses && \
+    grep -rhIoE '(SPDX-FileCopyrightText:|Copyright) .*[0-9]{4}.*' cmd logger pfcpiface pkg \
+        > /licenses/COPYRIGHTS.txt && \
+    sed -i 's/[[:space:]]*$//' /licenses/COPYRIGHTS.txt && \
+    sort -u -o /licenses/COPYRIGHTS.txt /licenses/COPYRIGHTS.txt
 
 # Stage pfcp: runtime image of pfcp agent towards SMF
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS pfcp
@@ -282,6 +299,10 @@ COPY --chmod=755 --from=pfcp-build /bin/pfcpiface /bin
 # The Go route controller, run in its own container in place of
 # route_control.py (plans/route-control-go.md).
 COPY --chmod=755 --from=pfcp-build /bin/routectl /bin
+COPY LICENSE /licenses/Apache-2.0.txt
+COPY LICENSES/BSD-3-Clause.txt /licenses/
+COPY bess/COPYING /licenses/BESS-COPYING.txt
+COPY --from=pfcp-build /licenses/COPYRIGHTS.txt /licenses/
 
 # Build arguments for dynamic labels
 ARG VERSION=dev
@@ -298,7 +319,7 @@ LABEL org.opencontainers.image.source="${VCS_URL}" \
     org.opencontainers.image.description="Aether 5G Core PFCP Agent for User Plane Function" \
     org.opencontainers.image.authors="Aether SD-Core <dev@lists.aetherproject.org>" \
     org.opencontainers.image.vendor="Aether Project" \
-    org.opencontainers.image.licenses="Apache-2.0" \
+    org.opencontainers.image.licenses="Apache-2.0 AND BSD-3-Clause" \
     org.opencontainers.image.documentation="https://docs.sd-core.aetherproject.org/"
 
 ENTRYPOINT [ "/bin/pfcpiface" ]

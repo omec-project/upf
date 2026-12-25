@@ -176,4 +176,11 @@ Before contributing, please follow these guidelines:
 
 ## License
 
-The project is licensed under the [Apache License, version 2.0](./LICENSES/Apache-2.0.txt).
+Unless a file says otherwise, this project is licensed under the
+[Apache License, version 2.0](./LICENSE). The BESS code in `bess/`, and the Go bindings
+generated from it in `pfcpiface/bess_pb/`, are mostly BSD-3-Clause, and a few files use
+other licenses. Each file states its own license, and the full texts are in
+[`LICENSES/`](./LICENSES).
+
+The container images include the license texts and copyright notices of this repository's
+code in `/licenses`.
