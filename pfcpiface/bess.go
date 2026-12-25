@@ -821,18 +821,34 @@ func (b *bess) ReadUsage(ctx context.Context) (flowMeasureCounts, error) {
 	// Read stats from the now inactive side, and clear them. Read every module even if one
 	// fails: returning early would drop the counts of the modules already read and cleared,
 	// and leave the ones after it unread, so their bytes would surface in a later read.
-	preQos, preErr := b.readFlowMeasurement(ctx, PreQosFlowMeasure, flip.OldFlag, true, q)
-	postDL, dlErr := b.readFlowMeasurement(ctx, PostDlQosFlowMeasure, flip.OldFlag, true, q)
-	postUL, ulErr := b.readFlowMeasurement(ctx, PostUlQosFlowMeasure, flip.OldFlag, true, q)
+	// The reads run at once, not one after another: they share the caller's deadline, and
+	// read sequentially the last module's read starts only after the first two have taken
+	// their share of it, so at a 1s poll the uplink read misses the deadline every time.
+	type moduleRead struct {
+		resp *pb.FlowMeasureReadResponse
+		err  error
+	}
+
+	reads := make([]moduleRead, 3)
+	var wg sync.WaitGroup
+
+	for i, module := range []string{PreQosFlowMeasure, PostDlQosFlowMeasure, PostUlQosFlowMeasure} {
+		wg.Add(1)
+		go func(i int, module string) {
+			defer wg.Done()
+			reads[i].resp, reads[i].err = b.readFlowMeasurement(ctx, module, flip.OldFlag, true, q)
+		}(i, module)
+	}
+	wg.Wait()
 
 	counts := flowMeasureCounts{
-		preQos:  newFlowMeasureTable(preQos),
-		postUL:  newFlowMeasureTable(postUL),
-		postDL:  newFlowMeasureTable(postDL),
+		preQos:  newFlowMeasureTable(reads[0].resp),
+		postUL:  newFlowMeasureTable(reads[2].resp),
+		postDL:  newFlowMeasureTable(reads[1].resp),
 		framing: b.frameOverhead(),
 	}
 
-	return counts, errors.Join(preErr, dlErr, ulErr)
+	return counts, errors.Join(reads[0].err, reads[1].err, reads[2].err)
 }
 
 func resolveUEIP(
