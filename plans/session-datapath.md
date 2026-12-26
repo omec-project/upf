@@ -167,14 +167,16 @@ type Result struct {
 
 `Refused` is about this call's commands. `Unsettled` is about the session's entries,
 so it is also true when every command of this call was answered but an earlier one,
-still unanswered, could change an entry afterwards. After any result, calling `Apply`
-again with the same session retries only what is not known to be in place.
+still unanswered, could change an entry afterwards. The adapter finishes unsettled
+entries itself once the late answers arrive (section 3), so a caller never has to call
+again for the tables to become right. It needs another `Apply` only to learn that they
+are. After a refusal, calling `Apply` again retries what is not known to be in place.
 
 Handlers use it like this:
 
 | Handler | Calls | On refusal |
 |---|---|---|
-| Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request |
+| Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request. Keep the session if that is refused or unsettled; today it is kept if unfinished |
 | Modification | `Apply(new)` | `Apply(old)`, and refuse the request |
 | Deletion | `Apply` of the empty session | Keep the session, and refuse the request |
 | Association release | `Apply` of the empty session, again if unsettled | Report it and go on, as today |
@@ -192,10 +194,12 @@ Inside the BESS adapter:
 1. **Compile** the session to entries: a map from table and key to value. This is
    a pure function, and the only place that knows how a rule becomes entries. If
    two PDRs of a session have the same key, the one with the higher precedence
-   wins, then the lower ID; today they race.
-2. **Compare** it with the session's record. An entry is written if its recorded
-   value differs or is unknown. A recorded key the session no longer calls for is
-   deleted.
+   wins, then the lower ID; today they race. The entry of a PDR names the first of its
+   QERs that is not the session QER, wherever the session QER is in the list. Today
+   `MarkSessionQer` ensures this by moving the session QER to the end. A PDR with only
+   the session QER is open question 1.
+2. **Compare** it with the record. An entry is written if its recorded value differs
+   or is unknown. A recorded key that is no longer called for is deleted.
 3. **Send** the writes, then the deletions if no write was refused, as a
    modification does today. Each stage is sent concurrently and has the current
    one-second limit.
@@ -215,28 +219,40 @@ it is also restoring.
 agent has given up on it by then. An unanswered write can therefore land after a later
 write or deletion of the same key, and undo it. So an entry counts as settled only
 when its last command was answered and no earlier command for the same key is still
-unanswered. Open question 3 is about how the adapter finds that out.
+unanswered. When the last late answer for a key arrives, the adapter sends the command
+for what is wanted by then, without waiting for another `Apply`. A modification that
+was refused and undone, or a session that was refused, is then cleaned up even if the
+control plane never mentions it again. This acts only on late answers. An entry whose
+command was refused waits for the next `Apply`, as today. Open question 3 is about
+this approach.
 
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
 and a new session with the same UE address, use the same entry. Today the last write
-wins, and deleting either session removes the entry of both. The adapter therefore
-also keeps, for each `pdrLookup` key, which session holds it:
+wins, and deleting either session removes the entry of both.
 
-- The last session to add the key to its rules holds it, as today.
-- A session that lost a key neither writes nor deletes it. Its deletion leaves the
-  entry of the other session alone.
-- When the holder gives the key up, the entry is deleted. A session that lost the key
-  and still calls for it writes it again at its next `Apply`.
-- Commands for one key are sent one at a time, whichever session they are for.
+So the record is kept per key, not per session. For each key it has the value BESS
+holds, or unknown, and the value each session calls for, in the order the sessions
+first called for it. The wanted value is that of the latest session, as today. The
+comparison is always between the wanted value and what BESS holds, which covers the
+cases that matter:
+
+- The write of a second session is refused, and that session is removed. The value of
+  the first is wanted again, and is written because the entry is unknown.
+- The latest session is deleted. The entry gets the value of the one before it, and is
+  deleted only when no session calls for the key.
+- An older session is deleted or modified. The entry does not change.
+
+Commands for one key are sent one at a time, whichever session they are for, except
+that a late one is not waited for.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
 
-`upf_datapath_write_duration_seconds` keeps its labels: an `Apply` counts as an add
-if the record was empty, a delete if the session is, and a modify otherwise. A
-modification that removes rules is then one modify, where today it is a modify and a
-delete.
+`upf_datapath_write_duration_seconds` keeps its labels: an `Apply` counts as an add if
+the session had no entries before, a delete if it now has no rules, and a modify
+otherwise. A modification that removes rules is then one modify, where today it is a
+modify and a delete.
 
 **Cost.** The record holds one key and value per entry. Its size is of the order
 of the rules the session store already keeps (a `pdr` value is 184 bytes and each
@@ -250,7 +266,8 @@ requirements that the new call has to keep:
 
 - **Its writes leave no trace** in the general log or in
   `upf_datapath_write_duration_seconds`. The quiet marker is already carried in
-  the context (`withoutGeneralLog`), so `Apply` takes it from there, for both.
+  the context (`withoutGeneralLog`), so `Apply` takes it from there, for both. If a
+  late answer makes the adapter send such a write again, that is quiet too.
 - **A pass must not undo a newer modification.** Today it pushes only the FARs it
   changed, from a copy of the session that may be old. `Apply` takes the whole
   session, so an old copy could put back old PDRs. The pass therefore has to read
@@ -267,6 +284,13 @@ last step. The metrics interfaces were split off in #1432. Three other parts of
 `pfcpiface` use BESS protobuf types directly: the usage monitor, the session
 statistics, and interception's shipper and drop monitor. They get small
 interfaces with plain types when `bess.go` moves.
+
+The simulator (`grpcsim.go`) also uses `SendMsgToUPF`. `simulate delete` runs in a
+separate process from `simulate create` and skips the clear at startup, so its record
+is empty and `Apply` of an empty session would find nothing to delete. The adapter gets
+an `Assume(session)` for it, which records the entries of a session as unknown without
+sending anything. The simulator generates the same sessions again, assumes them, and
+then removes them with `Apply`. Nothing else uses `Assume`.
 
 ## Alternatives considered
 
@@ -314,15 +338,16 @@ know what to delete.
    its rules again. Nothing allows for the second.
 
    *Proposed:* `Apply` still returns at the time limit, but does not cancel its
-   commands. The adapter goes on waiting for their answers in the background. Until
-   they arrive the entry is unsettled, and once they have, the next `Apply` of the
-   session sends its command again. If the connection to `bessd` is lost, every entry
-   is unsettled until it is written again. The cost is that deleting a session is
-   refused while one of its earlier commands is unanswered, and succeeds when the
-   control plane retries after the answer has come.
+   commands. The adapter goes on waiting for their answers in the background, and then
+   finishes the entries they could have changed, as section 3 describes. If the
+   connection to `bessd` is lost, every entry is unsettled until it is written again.
+   The cost is that deleting a session is refused while one of its earlier commands is
+   unanswered. The entries are removed either way, but the session and its UE address
+   are kept until the control plane retries or the association is released.
 
-   Is there a control plane that does not retry a refused deletion? If so, the
-   handler could make the second attempt itself.
+   Is there a control plane that does not retry a refused deletion? If so, the adapter
+   could tell the handler when the entries are gone, and the handler could drop the
+   session then.
 
 ## Testing
 
@@ -340,11 +365,14 @@ succeeded. Deleting the session must leave the tables empty. Until PR 5, sequenc
 that change the session QER are left out, because the old choice can stay.
 
 **Late commands and shared keys.** The same test runs with commands that `fake_bess`
-holds back and runs later, and with two sessions that share a `pdrLookup` key. A
-separate test starts the agent with leftover entries and a clear that fails at first.
+holds back and runs later, and with sessions that share a `pdrLookup` key. After the
+late answers arrive, and with no further `Apply`, the tables must hold what the
+remaining sessions call for. A separate test starts the agent with leftover entries and
+a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
-tables of cases. The existing tests of rule translation move to them.
+tables of cases, such as a session QER that comes first in the list of a PDR. The
+existing tests of rule translation move to them.
 
 **Existing tests.** 21 test files use `SendMsgToUPF`, many to check the order of
 the rollback's calls. Each PR moves the ones for the handler it changes. Tests of
@@ -362,7 +390,8 @@ Each step leaves the agent working and can be released.
 1. **This plan.**
 2. **PR 1: session scenarios** on the current code. Tests only.
 3. **PR 2: the session model.** `pkg/datapath` types, and `bess.go` translating
-   from them. The handlers and `SendMsgToUPF` stay. No change in behavior.
+   from them. The handlers and `SendMsgToUPF` stay. Until PR 5 the handlers still
+   choose the session QER, and the model says which it is. No change in behavior.
 4. **PR 3: `Apply`.** Compiling, comparing and the record, used by establishment,
    deletion and association release. `SendMsgToUPF` writes through the same record, so
    the handlers can move one at a time. Compiling includes the answer to open
@@ -373,7 +402,8 @@ Each step leaves the agent working and can be released.
    the adapter chooses the session QER (open question 2). They go together because
    today's quota code depends on that choice.
 7. **PR 6: lawful interception.**
-8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`.
+8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`. The simulator moves to `Apply` and
+   `Assume`.
 9. **PR 8: move the adapter** to `pkg/datapath/bess`, with plain types for its other
    users and `Start` and `Close` in place of `SetUpfInfo` and `Exit`.
 
