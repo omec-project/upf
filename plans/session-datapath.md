@@ -253,11 +253,11 @@ cases that matter:
 - An older session is deleted or modified. The entry does not change.
 
 The last case differs from today, where changing such a PDR of the older session makes
-its value the last write. That would let a session that is on its way out take the traffic back from
-the one that replaced it, for instance when its quota runs out and its PDRs are
-blocked. It would also make undoing a refused modification depend on who wrote last.
-With a fixed order, the tables depend only on the sessions that exist and the order in
-which they were established.
+its value the last write. That would let a session that is on its way out take the
+traffic back from the one that replaced it, for instance when its quota runs out and its
+PDRs are blocked. It would also make undoing a refused modification depend on who wrote
+last. With a fixed order, the tables depend only on the sessions that exist and the
+order in which they were established.
 
 Commands for one key are sent one at a time, whichever session they are for. An `Apply`
 that finds a command for its key in progress waits for the answer, then compares again
