@@ -159,6 +159,8 @@ packet to send, not state.
 type Programmer interface {
     // Apply makes the datapath hold exactly the entries s calls for. A session
     // with no rules is removed. Entries already in place are not written again.
+    // The caller must not change s during the call; Apply keeps no part of it.
+    // ctx limits how long Apply waits, not how long its commands run.
     Apply(ctx context.Context, s Session) Result
 }
 
@@ -174,7 +176,16 @@ so it is also true when every command of this call was answered but an earlier o
 still unanswered, could change an entry afterwards. The adapter finishes unsettled
 entries itself once the late answers arrive (section 3), so a caller never has to call
 again for the tables to become right. It needs another `Apply` only to learn that they
-are. After a refusal, calling `Apply` again retries what is not known to be in place.
+are. The exception is a lost connection to `bessd`, after which the next `Apply` writes
+the entries. After a refusal, calling `Apply` again retries what is not known to be in
+place.
+
+A `Session` holds slices, so passing it by value does not copy its rules. The function
+that builds one from a `PFCPSession` therefore copies them, including the QER list of
+each PDR. A caller must build it while nothing else can change the session, which for
+an interception pass means under `lockSession` (section 4). `Apply` compiles the copy
+to entries before it sends anything and keeps only the entries, so later changes to the
+PFCP session cannot reach a call in progress or the record.
 
 Handlers use it like this:
 
@@ -233,6 +244,16 @@ control plane never mentions it again. This acts only on late answers. An entry 
 command was refused waits for the next `Apply`, as today. Open question 3 is about
 this approach.
 
+For this to work, a command must outlive the `Apply` that sent it. Commands run in a
+context that belongs to the adapter. It keeps the values of the context of the caller,
+such as the quiet marker (section 4), but not its cancellation or deadline. The
+one-second limit ends only the waiting. A command itself ends in one of three ways:
+
+- `bessd` answers it.
+- The connection is lost. gRPC then fails every command in progress, and their entries
+  are recorded as unknown. The next `Apply` after reconnecting writes them.
+- The agent shuts down. The adapter cancels its commands and waits for them to end.
+
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
 and a new session with the same UE address, use the same entry. Today the last write
@@ -260,11 +281,12 @@ last. With a fixed order, the tables depend only on the sessions that exist and 
 order in which they were established.
 
 Commands for one key are sent one at a time, whichever session they are for. An `Apply`
-that finds a command for its key in progress waits for the answer, then compares again
-and sends what is wanted by then, if BESS does not hold it already. Two sessions
-established at the same moment therefore end with the value of the newer one, in
-whatever order they reach the key. A command that is late, past its one-second limit,
-is not waited for; the rule for late commands above covers it.
+that finds a command for its key in progress waits for the answer, but only until that
+command reaches its one-second limit. It then compares again and sends what is wanted by
+then, if BESS is not known to hold it. Two sessions established at the same moment
+therefore end with the value of the newer one, in whatever order they reach the key. A
+command that is never answered cannot block later ones: past its limit, it only keeps
+the entry unsettled, and the rule for late commands above covers it.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -391,6 +413,10 @@ remaining sessions call for. Cases with a shared key include modifying the older
 session, which must leave the entry alone, and two `Apply` calls at once with their
 commands answered in either order, run with the race detector.
 
+Three more cases cover the life of a command: one that is never answered must not stop a
+later `Apply` from sending its own, one whose caller cancels must still be finished, and
+one cut off by a lost connection must be written again by the next `Apply`.
+
 A separate test starts the agent with leftover entries and a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
@@ -446,6 +472,10 @@ Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 
   would now write only what changed. On reconnecting, the adapter marks every entry
   unknown, so the next `Apply` of a session writes all of it. PR 3 includes this, and
   the retried clear at startup.
+- **A lost connection while `bessd` keeps running.** `bessd` may still run a command it
+  received before the connection was lost, and the agent will not get its answer. If
+  that happens after the entry is written again, the record is wrong. Both processes
+  run in one pod, so this should be rare, and it can happen today as well.
 
 ## Definition of done
 
