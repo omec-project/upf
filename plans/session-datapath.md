@@ -144,6 +144,10 @@ QER ID in the `pdrLookup` entry, and gives the session an `appQERLookup` entry w
 that ID and the quota drop gate. The parser refuses the reserved ID from a control
 plane. Other PDRs keep their own QERs, so they are not affected.
 
+The model has no counter ID. A `pdrLookup` value has a field for one, `ctr_id`, but the
+PFCP handlers never set it and no module in `up4.bess` reads it: `FlowMeasure` counts
+usage by `fseid` and `pdr_id`. The adapter writes 0 there, as happens today.
+
 Details that only PFCP needs stay in `pfcpiface`: which fields an Update carried,
 CHOOSE IDs, network instances, URRs, and whether duplication was asked for by the
 control plane or by interception tasking. So does the end marker, which is a
@@ -161,7 +165,7 @@ type Programmer interface {
 // A Result says how an Apply went. Both can be true.
 type Result struct {
     Refused   bool // BESS declined at least one command
-    Unsettled bool // an entry may not be as s calls for, now or later
+    Unsettled bool // an entry of s may not be as wanted, now or later
 }
 ```
 
@@ -213,7 +217,10 @@ example, undoing a refused modification needs no ordering rule: `Apply(old)`
 deletes only keys the old session does not use, so it cannot remove an entry that
 it is also restoring.
 
-`Apply` calls for one session run one at a time, under a lock in the adapter.
+`Apply` calls for one session run one at a time, under a lock in the adapter. Calls for
+different sessions run at the same time. One more lock covers the record, which they
+share. It is held to change what a session calls for, to compare, and to record an
+answer, but not while waiting for BESS.
 
 **Commands that land late.** `bessd` runs a command when it gets its lock, even if the
 agent has given up on it by then. An unanswered write can therefore land after a later
@@ -229,22 +236,35 @@ this approach.
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
 and a new session with the same UE address, use the same entry. Today the last write
-wins, and deleting either session removes the entry of both.
+wins, whichever session it is for, and deleting either session removes the entry of
+both.
 
 So the record is kept per key, not per session. For each key it has the value BESS
-holds, or unknown, and the value each session calls for, in the order the sessions
-first called for it. The wanted value is that of the latest session, as today. The
+holds, or unknown, and the value each session calls for. If several sessions call for a
+key, the wanted value is that of the newest one. A session gets its place in this order
+when its first `Apply` takes the record's lock, and keeps it when it is modified. The
 comparison is always between the wanted value and what BESS holds, which covers the
 cases that matter:
 
 - The write of a second session is refused, and that session is removed. The value of
   the first is wanted again, and is written because the entry is unknown.
-- The latest session is deleted. The entry gets the value of the one before it, and is
+- The newest session is deleted. The entry gets the value of the one before it, and is
   deleted only when no session calls for the key.
 - An older session is deleted or modified. The entry does not change.
 
-Commands for one key are sent one at a time, whichever session they are for, except
-that a late one is not waited for.
+The last case differs from today, where changing such a PDR of the older session makes
+its value the last write. That would let a session that is on its way out take the traffic back from
+the one that replaced it, for instance when its quota runs out and its PDRs are
+blocked. It would also make undoing a refused modification depend on who wrote last.
+With a fixed order, the tables depend only on the sessions that exist and the order in
+which they were established.
+
+Commands for one key are sent one at a time, whichever session they are for. An `Apply`
+that finds a command for its key in progress waits for the answer, then compares again
+and sends what is wanted by then, if BESS does not hold it already. Two sessions
+established at the same moment therefore end with the value of the newer one, in
+whatever order they reach the key. A command that is late, past its one-second limit,
+is not waited for; the rule for late commands above covers it.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -367,8 +387,11 @@ that change the session QER are left out, because the old choice can stay.
 **Late commands and shared keys.** The same test runs with commands that `fake_bess`
 holds back and runs later, and with sessions that share a `pdrLookup` key. After the
 late answers arrive, and with no further `Apply`, the tables must hold what the
-remaining sessions call for. A separate test starts the agent with leftover entries and
-a clear that fails at first.
+remaining sessions call for. Cases with a shared key include modifying the older
+session, which must leave the entry alone, and two `Apply` calls at once with their
+commands answered in either order, run with the race detector.
+
+A separate test starts the agent with leftover entries and a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
 tables of cases, such as a session QER that comes first in the list of a PDR. The
