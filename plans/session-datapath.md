@@ -144,6 +144,10 @@ QER ID in the `pdrLookup` entry, and gives the session an `appQERLookup` entry w
 that ID and the quota drop gate. The parser refuses the reserved ID from a control
 plane. Other PDRs keep their own QERs, so they are not affected.
 
+Until PR 5, `QER` also has `Session`, which says that `MarkSessionQer` chose it as the
+session QER, as `qosLevel` does today. The adapter uses the flag as given. PR 5 moves
+the choice into the adapter and removes the flag.
+
 The model has no counter ID. A `pdrLookup` value has a field for one, `ctr_id`, but the
 PFCP handlers never set it and no module in `up4.bess` reads it: `FlowMeasure` counts
 usage by `fseid` and `pdr_id`. The adapter writes 0 there, as happens today.
@@ -157,8 +161,9 @@ packet to send, not state.
 
 ```go
 type Programmer interface {
-    // Apply makes the datapath hold exactly the entries s calls for. A session
-    // with no rules is removed. Entries already in place are not written again.
+    // Apply makes the datapath hold the entries s calls for and no others of its
+    // own, unless the Result says otherwise. A session with no rules is removed.
+    // Entries already in place are not written again.
     // The caller must not change s during the call; Apply keeps no part of it.
     // ctx limits how long Apply waits, not how long its commands run.
     Apply(ctx context.Context, s Session) Result
@@ -206,11 +211,14 @@ goes back to the pool, only when the result is neither refused nor unsettled.
 
 Inside the BESS adapter:
 
-1. **Compile** the session to entries: a map from table and key to value. This is
-   a pure function, and the only place that knows how a rule becomes entries. If
-   two PDRs of a session have the same key, the one with the higher precedence
-   wins, then the lower ID; today they race. The entry of a PDR names the first of its
-   QERs that is not the session QER, wherever the session QER is in the list. Today
+1. **Compile** the session to entries: a map from table and key to value. The value is
+   everything in the command that adds the entry, apart from the key: the stored
+   fields, the output gate, the priority, and the rates and burst sizes of a meter. So
+   a change to any of these is seen as a change to the entry. Compiling is a pure
+   function, and the only place that knows how a rule becomes entries. If two PDRs of
+   a session have the same key, the one with the higher precedence wins, then the
+   lower ID; today they race. The entry of a PDR names the first of its QERs that is
+   not the session QER, wherever the session QER is in the list. Today
    `MarkSessionQer` ensures this by moving the session QER to the end. A PDR with only
    the session QER is open question 1.
 2. **Compare** it with the record. An entry is written if its recorded value differs
@@ -254,6 +262,13 @@ one-second limit ends only the waiting. A command itself ends in one of three wa
   are recorded as unknown. The next `Apply` after reconnecting writes them.
 - The agent shuts down. The adapter cancels its commands and waits for them to end.
 
+If `bessd` hangs but the connection stays up, none of these happens. So that commands
+do not pile up, a key has at most two outstanding: a late one and one sent after it.
+If both are late, an `Apply` changes what is wanted and returns unsettled without
+sending anything for that key. The entry is finished when the answers arrive, or by the
+next `Apply` after the connection is lost. Nothing is lost by not sending a third, since
+`bessd` runs commands one at a time and would not get to it either.
+
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
 and a new session with the same UE address, use the same entry. Today the last write
@@ -284,9 +299,8 @@ Commands for one key are sent one at a time, whichever session they are for. An 
 that finds a command for its key in progress waits for the answer, but only until that
 command reaches its one-second limit. It then compares again and sends what is wanted by
 then, if BESS is not known to hold it. Two sessions established at the same moment
-therefore end with the value of the newer one, in whatever order they reach the key. A
-command that is never answered cannot block later ones: past its limit, it only keeps
-the entry unsettled, and the rule for late commands above covers it.
+therefore end with the value of the newer one, in whatever order they reach the key.
+No `Apply` waits longer than its own limit, even if a command is never answered.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -413,14 +427,16 @@ remaining sessions call for. Cases with a shared key include modifying the older
 session, which must leave the entry alone, and two `Apply` calls at once with their
 commands answered in either order, run with the race detector.
 
-Three more cases cover the life of a command: one that is never answered must not stop a
-later `Apply` from sending its own, one whose caller cancels must still be finished, and
-one cut off by a lost connection must be written again by the next `Apply`.
+More cases cover the life of a command. One that is never answered must not stop a later
+`Apply` from sending its own, but many `Apply` calls must leave at most two outstanding
+for a key. One whose caller cancels must still be finished. One cut off by a lost
+connection must be written again by the next `Apply`.
 
 A separate test starts the agent with leftover entries and a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
-tables of cases, such as a session QER that comes first in the list of a PDR. The
+tables of cases, such as a session QER that comes first in the list of a PDR, and a
+change to only a rate, a burst size, a gate or a precedence. The
 existing tests of rule translation move to them.
 
 **Existing tests.** 21 test files use `SendMsgToUPF`, many to check the order of
@@ -475,7 +491,10 @@ Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 
 - **A lost connection while `bessd` keeps running.** `bessd` may still run a command it
   received before the connection was lost, and the agent will not get its answer. If
   that happens after the entry is written again, the record is wrong. Both processes
-  run in one pod, so this should be rare, and it can happen today as well.
+  run in one pod, so this should be rare, and it can happen today as well. The plan
+  accepts it, and its promise that the tables hold what is wanted does not cover this
+  case. Closing the gap needs a way to tell old commands from new in `bessd`, or to
+  read the tables back (see "Alternatives considered").
 
 ## Definition of done
 
@@ -483,6 +502,7 @@ Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 
 - [ ] The PFCP handlers contain no rollback ordering and no knowledge of BESS keys.
 - [ ] After any accepted sequence of messages, the tables match those of a new
       session with the same rules, and deleting the session leaves none of its
-      entries.
+      entries. The exception is a connection lost while `bessd` keeps running (see
+      "Risks").
 - [ ] No file in `pfcpiface` imports `bess_pb`.
 - [ ] The unary and linerate suites match main on hardware.
