@@ -5331,110 +5331,6 @@ func (x *UpdateArg) GetFields() []*UpdateArg_Field {
 }
 
 // *
-// The URLFilter performs TCP reconstruction over a flow and blocks
-// connections which mention a banned URL.
-//
-// __Input Gates__: 2
-// __Output Gates__: 2
-//
-// Note that the add() command takes this same argument, and the
-// clear() command takes an empty argument.
-type UrlFilterArg struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Blacklist     []*UrlFilterArg_Url    `protobuf:"bytes,1,rep,name=blacklist,proto3" json:"blacklist,omitempty"` /// A list of Urls to block.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UrlFilterArg) Reset() {
-	*x = UrlFilterArg{}
-	mi := &file_module_msg_proto_msgTypes[93]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UrlFilterArg) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-// SONARQB: Empty protobuf generated method is safe to ignore
-func (*UrlFilterArg) ProtoMessage() {}
-
-func (x *UrlFilterArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[93]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UrlFilterArg.ProtoReflect.Descriptor instead.
-func (*UrlFilterArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{93}
-}
-
-func (x *UrlFilterArg) GetBlacklist() []*UrlFilterArg_Url {
-	if x != nil {
-		return x.Blacklist
-	}
-	return nil
-}
-
-// *
-// The runtime configuration of a URLFilter is the current
-// blacklist.  This means that getting the Arg gets an *empty*
-// list: we assume anyone using get_initial_arg is also using
-// get_runtime_config.
-type UrlFilterConfig struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Blacklist     []*UrlFilterArg_Url    `protobuf:"bytes,1,rep,name=blacklist,proto3" json:"blacklist,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UrlFilterConfig) Reset() {
-	*x = UrlFilterConfig{}
-	mi := &file_module_msg_proto_msgTypes[94]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UrlFilterConfig) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-// SONARQB: Empty protobuf generated method is safe to ignore
-func (*UrlFilterConfig) ProtoMessage() {}
-
-func (x *UrlFilterConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[94]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UrlFilterConfig.ProtoReflect.Descriptor instead.
-func (*UrlFilterConfig) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{94}
-}
-
-func (x *UrlFilterConfig) GetBlacklist() []*UrlFilterArg_Url {
-	if x != nil {
-		return x.Blacklist
-	}
-	return nil
-}
-
-// *
 // VLANPop removes the VLAN tag.
 //
 // __Input Gates__: 1
@@ -5447,7 +5343,7 @@ type VLANPopArg struct {
 
 func (x *VLANPopArg) Reset() {
 	*x = VLANPopArg{}
-	mi := &file_module_msg_proto_msgTypes[95]
+	mi := &file_module_msg_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5460,7 +5356,7 @@ func (x *VLANPopArg) String() string {
 func (*VLANPopArg) ProtoMessage() {}
 
 func (x *VLANPopArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[95]
+	mi := &file_module_msg_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5473,7 +5369,7 @@ func (x *VLANPopArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VLANPopArg.ProtoReflect.Descriptor instead.
 func (*VLANPopArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{95}
+	return file_module_msg_proto_rawDescGZIP(), []int{93}
 }
 
 // *
@@ -5490,7 +5386,7 @@ type VLANPushArg struct {
 
 func (x *VLANPushArg) Reset() {
 	*x = VLANPushArg{}
-	mi := &file_module_msg_proto_msgTypes[96]
+	mi := &file_module_msg_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5503,7 +5399,7 @@ func (x *VLANPushArg) String() string {
 func (*VLANPushArg) ProtoMessage() {}
 
 func (x *VLANPushArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[96]
+	mi := &file_module_msg_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5516,7 +5412,7 @@ func (x *VLANPushArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VLANPushArg.ProtoReflect.Descriptor instead.
 func (*VLANPushArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{96}
+	return file_module_msg_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *VLANPushArg) GetTci() uint64 {
@@ -5540,7 +5436,7 @@ type VLANSplitArg struct {
 
 func (x *VLANSplitArg) Reset() {
 	*x = VLANSplitArg{}
-	mi := &file_module_msg_proto_msgTypes[97]
+	mi := &file_module_msg_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5553,7 +5449,7 @@ func (x *VLANSplitArg) String() string {
 func (*VLANSplitArg) ProtoMessage() {}
 
 func (x *VLANSplitArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[97]
+	mi := &file_module_msg_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5566,7 +5462,7 @@ func (x *VLANSplitArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VLANSplitArg.ProtoReflect.Descriptor instead.
 func (*VLANSplitArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{97}
+	return file_module_msg_proto_rawDescGZIP(), []int{95}
 }
 
 // *
@@ -5582,7 +5478,7 @@ type VXLANDecapArg struct {
 
 func (x *VXLANDecapArg) Reset() {
 	*x = VXLANDecapArg{}
-	mi := &file_module_msg_proto_msgTypes[98]
+	mi := &file_module_msg_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5595,7 +5491,7 @@ func (x *VXLANDecapArg) String() string {
 func (*VXLANDecapArg) ProtoMessage() {}
 
 func (x *VXLANDecapArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[98]
+	mi := &file_module_msg_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5608,7 +5504,7 @@ func (x *VXLANDecapArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VXLANDecapArg.ProtoReflect.Descriptor instead.
 func (*VXLANDecapArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{98}
+	return file_module_msg_proto_rawDescGZIP(), []int{96}
 }
 
 // *
@@ -5626,7 +5522,7 @@ type VXLANEncapArg struct {
 
 func (x *VXLANEncapArg) Reset() {
 	*x = VXLANEncapArg{}
-	mi := &file_module_msg_proto_msgTypes[99]
+	mi := &file_module_msg_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5639,7 +5535,7 @@ func (x *VXLANEncapArg) String() string {
 func (*VXLANEncapArg) ProtoMessage() {}
 
 func (x *VXLANEncapArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[99]
+	mi := &file_module_msg_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5652,7 +5548,7 @@ func (x *VXLANEncapArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VXLANEncapArg.ProtoReflect.Descriptor instead.
 func (*VXLANEncapArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{99}
+	return file_module_msg_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *VXLANEncapArg) GetDstport() uint64 {
@@ -5689,7 +5585,7 @@ type WildcardMatchArg struct {
 
 func (x *WildcardMatchArg) Reset() {
 	*x = WildcardMatchArg{}
-	mi := &file_module_msg_proto_msgTypes[100]
+	mi := &file_module_msg_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5702,7 +5598,7 @@ func (x *WildcardMatchArg) String() string {
 func (*WildcardMatchArg) ProtoMessage() {}
 
 func (x *WildcardMatchArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[100]
+	mi := &file_module_msg_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5715,7 +5611,7 @@ func (x *WildcardMatchArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WildcardMatchArg.ProtoReflect.Descriptor instead.
 func (*WildcardMatchArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{100}
+	return file_module_msg_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *WildcardMatchArg) GetFields() []*Field {
@@ -5767,7 +5663,7 @@ type WildcardMatchConfig struct {
 
 func (x *WildcardMatchConfig) Reset() {
 	*x = WildcardMatchConfig{}
-	mi := &file_module_msg_proto_msgTypes[101]
+	mi := &file_module_msg_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5780,7 +5676,7 @@ func (x *WildcardMatchConfig) String() string {
 func (*WildcardMatchConfig) ProtoMessage() {}
 
 func (x *WildcardMatchConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[101]
+	mi := &file_module_msg_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5793,7 +5689,7 @@ func (x *WildcardMatchConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WildcardMatchConfig.ProtoReflect.Descriptor instead.
 func (*WildcardMatchConfig) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{101}
+	return file_module_msg_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *WildcardMatchConfig) GetDefaultGate() uint64 {
@@ -5828,7 +5724,7 @@ type ArpResponderArg struct {
 
 func (x *ArpResponderArg) Reset() {
 	*x = ArpResponderArg{}
-	mi := &file_module_msg_proto_msgTypes[102]
+	mi := &file_module_msg_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5841,7 +5737,7 @@ func (x *ArpResponderArg) String() string {
 func (*ArpResponderArg) ProtoMessage() {}
 
 func (x *ArpResponderArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[102]
+	mi := &file_module_msg_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5854,7 +5750,7 @@ func (x *ArpResponderArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArpResponderArg.ProtoReflect.Descriptor instead.
 func (*ArpResponderArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{102}
+	return file_module_msg_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *ArpResponderArg) GetIp() string {
@@ -5886,7 +5782,7 @@ type MplsPopArg struct {
 
 func (x *MplsPopArg) Reset() {
 	*x = MplsPopArg{}
-	mi := &file_module_msg_proto_msgTypes[103]
+	mi := &file_module_msg_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5899,7 +5795,7 @@ func (x *MplsPopArg) String() string {
 func (*MplsPopArg) ProtoMessage() {}
 
 func (x *MplsPopArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[103]
+	mi := &file_module_msg_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5912,7 +5808,7 @@ func (x *MplsPopArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MplsPopArg.ProtoReflect.Descriptor instead.
 func (*MplsPopArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{103}
+	return file_module_msg_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *MplsPopArg) GetRemoveEthHeader() bool {
@@ -5952,7 +5848,7 @@ type WorkerSplitArg struct {
 
 func (x *WorkerSplitArg) Reset() {
 	*x = WorkerSplitArg{}
-	mi := &file_module_msg_proto_msgTypes[104]
+	mi := &file_module_msg_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5965,7 +5861,7 @@ func (x *WorkerSplitArg) String() string {
 func (*WorkerSplitArg) ProtoMessage() {}
 
 func (x *WorkerSplitArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[104]
+	mi := &file_module_msg_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5978,7 +5874,7 @@ func (x *WorkerSplitArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerSplitArg.ProtoReflect.Descriptor instead.
 func (*WorkerSplitArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{104}
+	return file_module_msg_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *WorkerSplitArg) GetWorkerGates() map[uint32]uint32 {
@@ -5999,7 +5895,7 @@ type QosArg struct {
 
 func (x *QosArg) Reset() {
 	*x = QosArg{}
-	mi := &file_module_msg_proto_msgTypes[105]
+	mi := &file_module_msg_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6012,7 +5908,7 @@ func (x *QosArg) String() string {
 func (*QosArg) ProtoMessage() {}
 
 func (x *QosArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[105]
+	mi := &file_module_msg_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6025,7 +5921,7 @@ func (x *QosArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QosArg.ProtoReflect.Descriptor instead.
 func (*QosArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{105}
+	return file_module_msg_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *QosArg) GetFields() []*Field {
@@ -6069,7 +5965,7 @@ type QosCommandAddArg struct {
 
 func (x *QosCommandAddArg) Reset() {
 	*x = QosCommandAddArg{}
-	mi := &file_module_msg_proto_msgTypes[106]
+	mi := &file_module_msg_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6082,7 +5978,7 @@ func (x *QosCommandAddArg) String() string {
 func (*QosCommandAddArg) ProtoMessage() {}
 
 func (x *QosCommandAddArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[106]
+	mi := &file_module_msg_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6095,7 +5991,7 @@ func (x *QosCommandAddArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QosCommandAddArg.ProtoReflect.Descriptor instead.
 func (*QosCommandAddArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{106}
+	return file_module_msg_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *QosCommandAddArg) GetGate() uint64 {
@@ -6190,7 +6086,7 @@ type QosCommandDeleteArg struct {
 
 func (x *QosCommandDeleteArg) Reset() {
 	*x = QosCommandDeleteArg{}
-	mi := &file_module_msg_proto_msgTypes[107]
+	mi := &file_module_msg_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6203,7 +6099,7 @@ func (x *QosCommandDeleteArg) String() string {
 func (*QosCommandDeleteArg) ProtoMessage() {}
 
 func (x *QosCommandDeleteArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[107]
+	mi := &file_module_msg_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6216,7 +6112,7 @@ func (x *QosCommandDeleteArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QosCommandDeleteArg.ProtoReflect.Descriptor instead.
 func (*QosCommandDeleteArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{107}
+	return file_module_msg_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *QosCommandDeleteArg) GetFields() []*FieldData {
@@ -6238,7 +6134,7 @@ type QosCommandClearArg struct {
 
 func (x *QosCommandClearArg) Reset() {
 	*x = QosCommandClearArg{}
-	mi := &file_module_msg_proto_msgTypes[108]
+	mi := &file_module_msg_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6251,7 +6147,7 @@ func (x *QosCommandClearArg) String() string {
 func (*QosCommandClearArg) ProtoMessage() {}
 
 func (x *QosCommandClearArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[108]
+	mi := &file_module_msg_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6264,7 +6160,7 @@ func (x *QosCommandClearArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QosCommandClearArg.ProtoReflect.Descriptor instead.
 func (*QosCommandClearArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{108}
+	return file_module_msg_proto_rawDescGZIP(), []int{106}
 }
 
 // *
@@ -6280,7 +6176,7 @@ type QosCommandSetDefaultGateArg struct {
 
 func (x *QosCommandSetDefaultGateArg) Reset() {
 	*x = QosCommandSetDefaultGateArg{}
-	mi := &file_module_msg_proto_msgTypes[109]
+	mi := &file_module_msg_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6293,7 +6189,7 @@ func (x *QosCommandSetDefaultGateArg) String() string {
 func (*QosCommandSetDefaultGateArg) ProtoMessage() {}
 
 func (x *QosCommandSetDefaultGateArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[109]
+	mi := &file_module_msg_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6306,7 +6202,7 @@ func (x *QosCommandSetDefaultGateArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QosCommandSetDefaultGateArg.ProtoReflect.Descriptor instead.
 func (*QosCommandSetDefaultGateArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{109}
+	return file_module_msg_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *QosCommandSetDefaultGateArg) GetGate() uint64 {
@@ -6327,7 +6223,7 @@ type FlowMeasureArg struct {
 
 func (x *FlowMeasureArg) Reset() {
 	*x = FlowMeasureArg{}
-	mi := &file_module_msg_proto_msgTypes[110]
+	mi := &file_module_msg_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6340,7 +6236,7 @@ func (x *FlowMeasureArg) String() string {
 func (*FlowMeasureArg) ProtoMessage() {}
 
 func (x *FlowMeasureArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[110]
+	mi := &file_module_msg_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6353,7 +6249,7 @@ func (x *FlowMeasureArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowMeasureArg.ProtoReflect.Descriptor instead.
 func (*FlowMeasureArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{110}
+	return file_module_msg_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *FlowMeasureArg) GetFlagAttrName() string {
@@ -6389,7 +6285,7 @@ type FlowMeasureCommandReadArg struct {
 
 func (x *FlowMeasureCommandReadArg) Reset() {
 	*x = FlowMeasureCommandReadArg{}
-	mi := &file_module_msg_proto_msgTypes[111]
+	mi := &file_module_msg_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6402,7 +6298,7 @@ func (x *FlowMeasureCommandReadArg) String() string {
 func (*FlowMeasureCommandReadArg) ProtoMessage() {}
 
 func (x *FlowMeasureCommandReadArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[111]
+	mi := &file_module_msg_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6415,7 +6311,7 @@ func (x *FlowMeasureCommandReadArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowMeasureCommandReadArg.ProtoReflect.Descriptor instead.
 func (*FlowMeasureCommandReadArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{111}
+	return file_module_msg_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *FlowMeasureCommandReadArg) GetClear() bool {
@@ -6455,7 +6351,7 @@ type FlowMeasureReadResponse struct {
 
 func (x *FlowMeasureReadResponse) Reset() {
 	*x = FlowMeasureReadResponse{}
-	mi := &file_module_msg_proto_msgTypes[112]
+	mi := &file_module_msg_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6468,7 +6364,7 @@ func (x *FlowMeasureReadResponse) String() string {
 func (*FlowMeasureReadResponse) ProtoMessage() {}
 
 func (x *FlowMeasureReadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[112]
+	mi := &file_module_msg_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6481,7 +6377,7 @@ func (x *FlowMeasureReadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowMeasureReadResponse.ProtoReflect.Descriptor instead.
 func (*FlowMeasureReadResponse) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{112}
+	return file_module_msg_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *FlowMeasureReadResponse) GetStatistics() []*FlowMeasureReadResponse_Statistic {
@@ -6499,7 +6395,7 @@ type FlowMeasureCommandFlipArg struct {
 
 func (x *FlowMeasureCommandFlipArg) Reset() {
 	*x = FlowMeasureCommandFlipArg{}
-	mi := &file_module_msg_proto_msgTypes[113]
+	mi := &file_module_msg_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6512,7 +6408,7 @@ func (x *FlowMeasureCommandFlipArg) String() string {
 func (*FlowMeasureCommandFlipArg) ProtoMessage() {}
 
 func (x *FlowMeasureCommandFlipArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[113]
+	mi := &file_module_msg_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6525,7 +6421,7 @@ func (x *FlowMeasureCommandFlipArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowMeasureCommandFlipArg.ProtoReflect.Descriptor instead.
 func (*FlowMeasureCommandFlipArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{113}
+	return file_module_msg_proto_rawDescGZIP(), []int{111}
 }
 
 type FlowMeasureFlipResponse struct {
@@ -6537,7 +6433,7 @@ type FlowMeasureFlipResponse struct {
 
 func (x *FlowMeasureFlipResponse) Reset() {
 	*x = FlowMeasureFlipResponse{}
-	mi := &file_module_msg_proto_msgTypes[114]
+	mi := &file_module_msg_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6550,7 +6446,7 @@ func (x *FlowMeasureFlipResponse) String() string {
 func (*FlowMeasureFlipResponse) ProtoMessage() {}
 
 func (x *FlowMeasureFlipResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[114]
+	mi := &file_module_msg_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6563,7 +6459,7 @@ func (x *FlowMeasureFlipResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowMeasureFlipResponse.ProtoReflect.Descriptor instead.
 func (*FlowMeasureFlipResponse) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{114}
+	return file_module_msg_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *FlowMeasureFlipResponse) GetOldFlag() uint64 {
@@ -6585,7 +6481,7 @@ type GtpuPathMonitoringCommandAddDeleteArg struct {
 
 func (x *GtpuPathMonitoringCommandAddDeleteArg) Reset() {
 	*x = GtpuPathMonitoringCommandAddDeleteArg{}
-	mi := &file_module_msg_proto_msgTypes[115]
+	mi := &file_module_msg_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6598,7 +6494,7 @@ func (x *GtpuPathMonitoringCommandAddDeleteArg) String() string {
 func (*GtpuPathMonitoringCommandAddDeleteArg) ProtoMessage() {}
 
 func (x *GtpuPathMonitoringCommandAddDeleteArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[115]
+	mi := &file_module_msg_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6611,7 +6507,7 @@ func (x *GtpuPathMonitoringCommandAddDeleteArg) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use GtpuPathMonitoringCommandAddDeleteArg.ProtoReflect.Descriptor instead.
 func (*GtpuPathMonitoringCommandAddDeleteArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{115}
+	return file_module_msg_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *GtpuPathMonitoringCommandAddDeleteArg) GetGnbIp() uint32 {
@@ -6633,7 +6529,7 @@ type GtpuPathMonitoringCommandClearArg struct {
 
 func (x *GtpuPathMonitoringCommandClearArg) Reset() {
 	*x = GtpuPathMonitoringCommandClearArg{}
-	mi := &file_module_msg_proto_msgTypes[116]
+	mi := &file_module_msg_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6646,7 +6542,7 @@ func (x *GtpuPathMonitoringCommandClearArg) String() string {
 func (*GtpuPathMonitoringCommandClearArg) ProtoMessage() {}
 
 func (x *GtpuPathMonitoringCommandClearArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[116]
+	mi := &file_module_msg_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6659,7 +6555,7 @@ func (x *GtpuPathMonitoringCommandClearArg) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use GtpuPathMonitoringCommandClearArg.ProtoReflect.Descriptor instead.
 func (*GtpuPathMonitoringCommandClearArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{116}
+	return file_module_msg_proto_rawDescGZIP(), []int{114}
 }
 
 // *
@@ -6675,7 +6571,7 @@ type GtpuPathMonitoringCommandReadArg struct {
 
 func (x *GtpuPathMonitoringCommandReadArg) Reset() {
 	*x = GtpuPathMonitoringCommandReadArg{}
-	mi := &file_module_msg_proto_msgTypes[117]
+	mi := &file_module_msg_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6688,7 +6584,7 @@ func (x *GtpuPathMonitoringCommandReadArg) String() string {
 func (*GtpuPathMonitoringCommandReadArg) ProtoMessage() {}
 
 func (x *GtpuPathMonitoringCommandReadArg) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[117]
+	mi := &file_module_msg_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6701,7 +6597,7 @@ func (x *GtpuPathMonitoringCommandReadArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GtpuPathMonitoringCommandReadArg.ProtoReflect.Descriptor instead.
 func (*GtpuPathMonitoringCommandReadArg) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{117}
+	return file_module_msg_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *GtpuPathMonitoringCommandReadArg) GetClear() bool {
@@ -6723,7 +6619,7 @@ type GtpuPathMonitoringCommandReadResponse struct {
 
 func (x *GtpuPathMonitoringCommandReadResponse) Reset() {
 	*x = GtpuPathMonitoringCommandReadResponse{}
-	mi := &file_module_msg_proto_msgTypes[118]
+	mi := &file_module_msg_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6736,7 +6632,7 @@ func (x *GtpuPathMonitoringCommandReadResponse) String() string {
 func (*GtpuPathMonitoringCommandReadResponse) ProtoMessage() {}
 
 func (x *GtpuPathMonitoringCommandReadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[118]
+	mi := &file_module_msg_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6749,7 +6645,7 @@ func (x *GtpuPathMonitoringCommandReadResponse) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use GtpuPathMonitoringCommandReadResponse.ProtoReflect.Descriptor instead.
 func (*GtpuPathMonitoringCommandReadResponse) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{118}
+	return file_module_msg_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *GtpuPathMonitoringCommandReadResponse) GetStatistics() []*GtpuPathMonitoringCommandReadResponse_Statistic {
@@ -6769,7 +6665,7 @@ type L2ForwardCommandAddArg_Entry struct {
 
 func (x *L2ForwardCommandAddArg_Entry) Reset() {
 	*x = L2ForwardCommandAddArg_Entry{}
-	mi := &file_module_msg_proto_msgTypes[119]
+	mi := &file_module_msg_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6782,7 +6678,7 @@ func (x *L2ForwardCommandAddArg_Entry) String() string {
 func (*L2ForwardCommandAddArg_Entry) ProtoMessage() {}
 
 func (x *L2ForwardCommandAddArg_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[119]
+	mi := &file_module_msg_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6828,7 +6724,7 @@ type MeasureCommandGetSummaryResponse_Histogram struct {
 
 func (x *MeasureCommandGetSummaryResponse_Histogram) Reset() {
 	*x = MeasureCommandGetSummaryResponse_Histogram{}
-	mi := &file_module_msg_proto_msgTypes[120]
+	mi := &file_module_msg_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6841,7 +6737,7 @@ func (x *MeasureCommandGetSummaryResponse_Histogram) String() string {
 func (*MeasureCommandGetSummaryResponse_Histogram) ProtoMessage() {}
 
 func (x *MeasureCommandGetSummaryResponse_Histogram) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[120]
+	mi := &file_module_msg_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6929,7 +6825,7 @@ type ACLArg_Rule struct {
 
 func (x *ACLArg_Rule) Reset() {
 	*x = ACLArg_Rule{}
-	mi := &file_module_msg_proto_msgTypes[121]
+	mi := &file_module_msg_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6942,7 +6838,7 @@ func (x *ACLArg_Rule) String() string {
 func (*ACLArg_Rule) ProtoMessage() {}
 
 func (x *ACLArg_Rule) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[121]
+	mi := &file_module_msg_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7016,7 +6912,7 @@ type BPFArg_Filter struct {
 
 func (x *BPFArg_Filter) Reset() {
 	*x = BPFArg_Filter{}
-	mi := &file_module_msg_proto_msgTypes[122]
+	mi := &file_module_msg_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7029,7 +6925,7 @@ func (x *BPFArg_Filter) String() string {
 func (*BPFArg_Filter) ProtoMessage() {}
 
 func (x *BPFArg_Filter) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[122]
+	mi := &file_module_msg_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7082,7 +6978,7 @@ type GenericEncapArg_EncapField struct {
 
 func (x *GenericEncapArg_EncapField) Reset() {
 	*x = GenericEncapArg_EncapField{}
-	mi := &file_module_msg_proto_msgTypes[123]
+	mi := &file_module_msg_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7095,7 +6991,7 @@ func (x *GenericEncapArg_EncapField) String() string {
 func (*GenericEncapArg_EncapField) ProtoMessage() {}
 
 func (x *GenericEncapArg_EncapField) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[123]
+	mi := &file_module_msg_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7172,7 +7068,7 @@ type NATArg_PortRange struct {
 
 func (x *NATArg_PortRange) Reset() {
 	*x = NATArg_PortRange{}
-	mi := &file_module_msg_proto_msgTypes[127]
+	mi := &file_module_msg_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7185,7 +7081,7 @@ func (x *NATArg_PortRange) String() string {
 func (*NATArg_PortRange) ProtoMessage() {}
 
 func (x *NATArg_PortRange) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[127]
+	mi := &file_module_msg_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7232,7 +7128,7 @@ type NATArg_ExternalAddress struct {
 
 func (x *NATArg_ExternalAddress) Reset() {
 	*x = NATArg_ExternalAddress{}
-	mi := &file_module_msg_proto_msgTypes[128]
+	mi := &file_module_msg_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7245,7 +7141,7 @@ func (x *NATArg_ExternalAddress) String() string {
 func (*NATArg_ExternalAddress) ProtoMessage() {}
 
 func (x *NATArg_ExternalAddress) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[128]
+	mi := &file_module_msg_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7285,7 +7181,7 @@ type StaticNATArg_AddressRange struct {
 
 func (x *StaticNATArg_AddressRange) Reset() {
 	*x = StaticNATArg_AddressRange{}
-	mi := &file_module_msg_proto_msgTypes[129]
+	mi := &file_module_msg_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7298,7 +7194,7 @@ func (x *StaticNATArg_AddressRange) String() string {
 func (*StaticNATArg_AddressRange) ProtoMessage() {}
 
 func (x *StaticNATArg_AddressRange) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[129]
+	mi := &file_module_msg_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7338,7 +7234,7 @@ type StaticNATArg_AddressRangePair struct {
 
 func (x *StaticNATArg_AddressRangePair) Reset() {
 	*x = StaticNATArg_AddressRangePair{}
-	mi := &file_module_msg_proto_msgTypes[130]
+	mi := &file_module_msg_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7351,7 +7247,7 @@ func (x *StaticNATArg_AddressRangePair) String() string {
 func (*StaticNATArg_AddressRangePair) ProtoMessage() {}
 
 func (x *StaticNATArg_AddressRangePair) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[130]
+	mi := &file_module_msg_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7396,7 +7292,7 @@ type RandomUpdateArg_Field struct {
 
 func (x *RandomUpdateArg_Field) Reset() {
 	*x = RandomUpdateArg_Field{}
-	mi := &file_module_msg_proto_msgTypes[131]
+	mi := &file_module_msg_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7409,7 +7305,7 @@ func (x *RandomUpdateArg_Field) String() string {
 func (*RandomUpdateArg_Field) ProtoMessage() {}
 
 func (x *RandomUpdateArg_Field) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[131]
+	mi := &file_module_msg_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7479,7 +7375,7 @@ type SetMetadataArg_Attribute struct {
 
 func (x *SetMetadataArg_Attribute) Reset() {
 	*x = SetMetadataArg_Attribute{}
-	mi := &file_module_msg_proto_msgTypes[132]
+	mi := &file_module_msg_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7492,7 +7388,7 @@ func (x *SetMetadataArg_Attribute) String() string {
 func (*SetMetadataArg_Attribute) ProtoMessage() {}
 
 func (x *SetMetadataArg_Attribute) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[132]
+	mi := &file_module_msg_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7600,7 +7496,7 @@ type UpdateArg_Field struct {
 
 func (x *UpdateArg_Field) Reset() {
 	*x = UpdateArg_Field{}
-	mi := &file_module_msg_proto_msgTypes[133]
+	mi := &file_module_msg_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7613,7 +7509,7 @@ func (x *UpdateArg_Field) String() string {
 func (*UpdateArg_Field) ProtoMessage() {}
 
 func (x *UpdateArg_Field) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[133]
+	mi := &file_module_msg_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7651,61 +7547,6 @@ func (x *UpdateArg_Field) GetValue() uint64 {
 }
 
 // *
-// A URL consists of a host and a path.
-type UrlFilterArg_Url struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"` /// Host field, e.g. "www.google.com"
-	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"` /// Path prefix, e.g. "/"
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UrlFilterArg_Url) Reset() {
-	*x = UrlFilterArg_Url{}
-	mi := &file_module_msg_proto_msgTypes[134]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UrlFilterArg_Url) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-// SONARQB: Empty protobuf generated method is safe to ignore
-func (*UrlFilterArg_Url) ProtoMessage() {}
-
-func (x *UrlFilterArg_Url) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[134]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UrlFilterArg_Url.ProtoReflect.Descriptor instead.
-func (*UrlFilterArg_Url) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{93, 0}
-}
-
-func (x *UrlFilterArg_Url) GetHost() string {
-	if x != nil {
-		return x.Host
-	}
-	return ""
-}
-
-func (x *UrlFilterArg_Url) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-// *
 // An index set names fields (by their position in `fields`) that a rule
 // matches exactly. A rule exact on all of a set's fields -- and, if the set
 // has a condition, carrying when_value in field when_field -- is kept in a
@@ -7723,7 +7564,7 @@ type WildcardMatchArg_IndexSet struct {
 
 func (x *WildcardMatchArg_IndexSet) Reset() {
 	*x = WildcardMatchArg_IndexSet{}
-	mi := &file_module_msg_proto_msgTypes[135]
+	mi := &file_module_msg_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7736,7 +7577,7 @@ func (x *WildcardMatchArg_IndexSet) String() string {
 func (*WildcardMatchArg_IndexSet) ProtoMessage() {}
 
 func (x *WildcardMatchArg_IndexSet) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[135]
+	mi := &file_module_msg_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7749,7 +7590,7 @@ func (x *WildcardMatchArg_IndexSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WildcardMatchArg_IndexSet.ProtoReflect.Descriptor instead.
 func (*WildcardMatchArg_IndexSet) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{100, 0}
+	return file_module_msg_proto_rawDescGZIP(), []int{98, 0}
 }
 
 func (x *WildcardMatchArg_IndexSet) GetFields() []uint32 {
@@ -7787,7 +7628,7 @@ type FlowMeasureReadResponse_Statistic struct {
 
 func (x *FlowMeasureReadResponse_Statistic) Reset() {
 	*x = FlowMeasureReadResponse_Statistic{}
-	mi := &file_module_msg_proto_msgTypes[137]
+	mi := &file_module_msg_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7800,7 +7641,7 @@ func (x *FlowMeasureReadResponse_Statistic) String() string {
 func (*FlowMeasureReadResponse_Statistic) ProtoMessage() {}
 
 func (x *FlowMeasureReadResponse_Statistic) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[137]
+	mi := &file_module_msg_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7813,7 +7654,7 @@ func (x *FlowMeasureReadResponse_Statistic) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use FlowMeasureReadResponse_Statistic.ProtoReflect.Descriptor instead.
 func (*FlowMeasureReadResponse_Statistic) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{112, 0}
+	return file_module_msg_proto_rawDescGZIP(), []int{110, 0}
 }
 
 func (x *FlowMeasureReadResponse_Statistic) GetFseid() uint64 {
@@ -7874,7 +7715,7 @@ type FlowMeasureReadResponse_Statistic_Histogram struct {
 
 func (x *FlowMeasureReadResponse_Statistic_Histogram) Reset() {
 	*x = FlowMeasureReadResponse_Statistic_Histogram{}
-	mi := &file_module_msg_proto_msgTypes[138]
+	mi := &file_module_msg_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7887,7 +7728,7 @@ func (x *FlowMeasureReadResponse_Statistic_Histogram) String() string {
 func (*FlowMeasureReadResponse_Statistic_Histogram) ProtoMessage() {}
 
 func (x *FlowMeasureReadResponse_Statistic_Histogram) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[138]
+	mi := &file_module_msg_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7900,7 +7741,7 @@ func (x *FlowMeasureReadResponse_Statistic_Histogram) ProtoReflect() protoreflec
 
 // Deprecated: Use FlowMeasureReadResponse_Statistic_Histogram.ProtoReflect.Descriptor instead.
 func (*FlowMeasureReadResponse_Statistic_Histogram) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{112, 0, 0}
+	return file_module_msg_proto_rawDescGZIP(), []int{110, 0, 0}
 }
 
 func (x *FlowMeasureReadResponse_Statistic_Histogram) GetCount() uint64 {
@@ -7972,7 +7813,7 @@ type GtpuPathMonitoringCommandReadResponse_Statistic struct {
 
 func (x *GtpuPathMonitoringCommandReadResponse_Statistic) Reset() {
 	*x = GtpuPathMonitoringCommandReadResponse_Statistic{}
-	mi := &file_module_msg_proto_msgTypes[139]
+	mi := &file_module_msg_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7985,7 +7826,7 @@ func (x *GtpuPathMonitoringCommandReadResponse_Statistic) String() string {
 func (*GtpuPathMonitoringCommandReadResponse_Statistic) ProtoMessage() {}
 
 func (x *GtpuPathMonitoringCommandReadResponse_Statistic) ProtoReflect() protoreflect.Message {
-	mi := &file_module_msg_proto_msgTypes[139]
+	mi := &file_module_msg_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7998,7 +7839,7 @@ func (x *GtpuPathMonitoringCommandReadResponse_Statistic) ProtoReflect() protore
 
 // Deprecated: Use GtpuPathMonitoringCommandReadResponse_Statistic.ProtoReflect.Descriptor instead.
 func (*GtpuPathMonitoringCommandReadResponse_Statistic) Descriptor() ([]byte, []int) {
-	return file_module_msg_proto_rawDescGZIP(), []int{118, 0}
+	return file_module_msg_proto_rawDescGZIP(), []int{116, 0}
 }
 
 func (x *GtpuPathMonitoringCommandReadResponse_Statistic) GetGnbIp() uint32 {
@@ -8374,14 +8215,7 @@ const file_module_msg_proto_rawDesc = "" +
 	"\x05Field\x12\x16\n" +
 	"\x06offset\x18\x01 \x01(\x03R\x06offset\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\x04R\x05value\"v\n" +
-	"\fUrlFilterArg\x127\n" +
-	"\tblacklist\x18\x01 \x03(\v2\x19.bess.pb.UrlFilterArg.UrlR\tblacklist\x1a-\n" +
-	"\x03Url\x12\x12\n" +
-	"\x04host\x18\x01 \x01(\tR\x04host\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"J\n" +
-	"\x0fUrlFilterConfig\x127\n" +
-	"\tblacklist\x18\x01 \x03(\v2\x19.bess.pb.UrlFilterArg.UrlR\tblacklist\"\f\n" +
+	"\x05value\x18\x03 \x01(\x04R\x05value\"\f\n" +
 	"\n" +
 	"VLANPopArg\"\x1f\n" +
 	"\vVLANPushArg\x12\x10\n" +
@@ -8506,7 +8340,7 @@ func file_module_msg_proto_rawDescGZIP() []byte {
 	return file_module_msg_proto_rawDescData
 }
 
-var file_module_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 140)
+var file_module_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 137)
 var file_module_msg_proto_goTypes = []any{
 	(*EmptyArg)(nil),                                        // 0: bess.pb.EmptyArg
 	(*BPFCommandClearArg)(nil),                              // 1: bess.pb.BPFCommandClearArg
@@ -8601,117 +8435,112 @@ var file_module_msg_proto_goTypes = []any{
 	(*SplitArg)(nil),                                        // 90: bess.pb.SplitArg
 	(*TimestampArg)(nil),                                    // 91: bess.pb.TimestampArg
 	(*UpdateArg)(nil),                                       // 92: bess.pb.UpdateArg
-	(*UrlFilterArg)(nil),                                    // 93: bess.pb.UrlFilterArg
-	(*UrlFilterConfig)(nil),                                 // 94: bess.pb.UrlFilterConfig
-	(*VLANPopArg)(nil),                                      // 95: bess.pb.VLANPopArg
-	(*VLANPushArg)(nil),                                     // 96: bess.pb.VLANPushArg
-	(*VLANSplitArg)(nil),                                    // 97: bess.pb.VLANSplitArg
-	(*VXLANDecapArg)(nil),                                   // 98: bess.pb.VXLANDecapArg
-	(*VXLANEncapArg)(nil),                                   // 99: bess.pb.VXLANEncapArg
-	(*WildcardMatchArg)(nil),                                // 100: bess.pb.WildcardMatchArg
-	(*WildcardMatchConfig)(nil),                             // 101: bess.pb.WildcardMatchConfig
-	(*ArpResponderArg)(nil),                                 // 102: bess.pb.ArpResponderArg
-	(*MplsPopArg)(nil),                                      // 103: bess.pb.MplsPopArg
-	(*WorkerSplitArg)(nil),                                  // 104: bess.pb.WorkerSplitArg
-	(*QosArg)(nil),                                          // 105: bess.pb.QosArg
-	(*QosCommandAddArg)(nil),                                // 106: bess.pb.QosCommandAddArg
-	(*QosCommandDeleteArg)(nil),                             // 107: bess.pb.QosCommandDeleteArg
-	(*QosCommandClearArg)(nil),                              // 108: bess.pb.QosCommandClearArg
-	(*QosCommandSetDefaultGateArg)(nil),                     // 109: bess.pb.QosCommandSetDefaultGateArg
-	(*FlowMeasureArg)(nil),                                  // 110: bess.pb.FlowMeasureArg
-	(*FlowMeasureCommandReadArg)(nil),                       // 111: bess.pb.FlowMeasureCommandReadArg
-	(*FlowMeasureReadResponse)(nil),                         // 112: bess.pb.FlowMeasureReadResponse
-	(*FlowMeasureCommandFlipArg)(nil),                       // 113: bess.pb.FlowMeasureCommandFlipArg
-	(*FlowMeasureFlipResponse)(nil),                         // 114: bess.pb.FlowMeasureFlipResponse
-	(*GtpuPathMonitoringCommandAddDeleteArg)(nil),           // 115: bess.pb.GtpuPathMonitoringCommandAddDeleteArg
-	(*GtpuPathMonitoringCommandClearArg)(nil),               // 116: bess.pb.GtpuPathMonitoringCommandClearArg
-	(*GtpuPathMonitoringCommandReadArg)(nil),                // 117: bess.pb.GtpuPathMonitoringCommandReadArg
-	(*GtpuPathMonitoringCommandReadResponse)(nil),           // 118: bess.pb.GtpuPathMonitoringCommandReadResponse
-	(*L2ForwardCommandAddArg_Entry)(nil),                    // 119: bess.pb.L2ForwardCommandAddArg.Entry
-	(*MeasureCommandGetSummaryResponse_Histogram)(nil),      // 120: bess.pb.MeasureCommandGetSummaryResponse.Histogram
-	(*ACLArg_Rule)(nil),                                     // 121: bess.pb.ACLArg.Rule
-	(*BPFArg_Filter)(nil),                                   // 122: bess.pb.BPFArg.Filter
-	(*GenericEncapArg_EncapField)(nil),                      // 123: bess.pb.GenericEncapArg.EncapField
-	nil,                                                     // 124: bess.pb.MetadataTestArg.ReadEntry
-	nil,                                                     // 125: bess.pb.MetadataTestArg.WriteEntry
-	nil,                                                     // 126: bess.pb.MetadataTestArg.UpdateEntry
-	(*NATArg_PortRange)(nil),                                // 127: bess.pb.NATArg.PortRange
-	(*NATArg_ExternalAddress)(nil),                          // 128: bess.pb.NATArg.ExternalAddress
-	(*StaticNATArg_AddressRange)(nil),                       // 129: bess.pb.StaticNATArg.AddressRange
-	(*StaticNATArg_AddressRangePair)(nil),                   // 130: bess.pb.StaticNATArg.AddressRangePair
-	(*RandomUpdateArg_Field)(nil),                           // 131: bess.pb.RandomUpdateArg.Field
-	(*SetMetadataArg_Attribute)(nil),                        // 132: bess.pb.SetMetadataArg.Attribute
-	(*UpdateArg_Field)(nil),                                 // 133: bess.pb.UpdateArg.Field
-	(*UrlFilterArg_Url)(nil),                                // 134: bess.pb.UrlFilterArg.Url
-	(*WildcardMatchArg_IndexSet)(nil),                       // 135: bess.pb.WildcardMatchArg.IndexSet
-	nil,                                                     // 136: bess.pb.WorkerSplitArg.WorkerGatesEntry
-	(*FlowMeasureReadResponse_Statistic)(nil),               // 137: bess.pb.FlowMeasureReadResponse.Statistic
-	(*FlowMeasureReadResponse_Statistic_Histogram)(nil),     // 138: bess.pb.FlowMeasureReadResponse.Statistic.Histogram
-	(*GtpuPathMonitoringCommandReadResponse_Statistic)(nil), // 139: bess.pb.GtpuPathMonitoringCommandReadResponse.Statistic
-	(*FieldData)(nil),                                       // 140: bess.pb.FieldData
-	(*Field)(nil),                                           // 141: bess.pb.Field
-	(*Error)(nil),                                           // 142: bess.pb.Error
+	(*VLANPopArg)(nil),                                      // 93: bess.pb.VLANPopArg
+	(*VLANPushArg)(nil),                                     // 94: bess.pb.VLANPushArg
+	(*VLANSplitArg)(nil),                                    // 95: bess.pb.VLANSplitArg
+	(*VXLANDecapArg)(nil),                                   // 96: bess.pb.VXLANDecapArg
+	(*VXLANEncapArg)(nil),                                   // 97: bess.pb.VXLANEncapArg
+	(*WildcardMatchArg)(nil),                                // 98: bess.pb.WildcardMatchArg
+	(*WildcardMatchConfig)(nil),                             // 99: bess.pb.WildcardMatchConfig
+	(*ArpResponderArg)(nil),                                 // 100: bess.pb.ArpResponderArg
+	(*MplsPopArg)(nil),                                      // 101: bess.pb.MplsPopArg
+	(*WorkerSplitArg)(nil),                                  // 102: bess.pb.WorkerSplitArg
+	(*QosArg)(nil),                                          // 103: bess.pb.QosArg
+	(*QosCommandAddArg)(nil),                                // 104: bess.pb.QosCommandAddArg
+	(*QosCommandDeleteArg)(nil),                             // 105: bess.pb.QosCommandDeleteArg
+	(*QosCommandClearArg)(nil),                              // 106: bess.pb.QosCommandClearArg
+	(*QosCommandSetDefaultGateArg)(nil),                     // 107: bess.pb.QosCommandSetDefaultGateArg
+	(*FlowMeasureArg)(nil),                                  // 108: bess.pb.FlowMeasureArg
+	(*FlowMeasureCommandReadArg)(nil),                       // 109: bess.pb.FlowMeasureCommandReadArg
+	(*FlowMeasureReadResponse)(nil),                         // 110: bess.pb.FlowMeasureReadResponse
+	(*FlowMeasureCommandFlipArg)(nil),                       // 111: bess.pb.FlowMeasureCommandFlipArg
+	(*FlowMeasureFlipResponse)(nil),                         // 112: bess.pb.FlowMeasureFlipResponse
+	(*GtpuPathMonitoringCommandAddDeleteArg)(nil),           // 113: bess.pb.GtpuPathMonitoringCommandAddDeleteArg
+	(*GtpuPathMonitoringCommandClearArg)(nil),               // 114: bess.pb.GtpuPathMonitoringCommandClearArg
+	(*GtpuPathMonitoringCommandReadArg)(nil),                // 115: bess.pb.GtpuPathMonitoringCommandReadArg
+	(*GtpuPathMonitoringCommandReadResponse)(nil),           // 116: bess.pb.GtpuPathMonitoringCommandReadResponse
+	(*L2ForwardCommandAddArg_Entry)(nil),                    // 117: bess.pb.L2ForwardCommandAddArg.Entry
+	(*MeasureCommandGetSummaryResponse_Histogram)(nil),      // 118: bess.pb.MeasureCommandGetSummaryResponse.Histogram
+	(*ACLArg_Rule)(nil),                                     // 119: bess.pb.ACLArg.Rule
+	(*BPFArg_Filter)(nil),                                   // 120: bess.pb.BPFArg.Filter
+	(*GenericEncapArg_EncapField)(nil),                      // 121: bess.pb.GenericEncapArg.EncapField
+	nil,                                                     // 122: bess.pb.MetadataTestArg.ReadEntry
+	nil,                                                     // 123: bess.pb.MetadataTestArg.WriteEntry
+	nil,                                                     // 124: bess.pb.MetadataTestArg.UpdateEntry
+	(*NATArg_PortRange)(nil),                                // 125: bess.pb.NATArg.PortRange
+	(*NATArg_ExternalAddress)(nil),                          // 126: bess.pb.NATArg.ExternalAddress
+	(*StaticNATArg_AddressRange)(nil),                       // 127: bess.pb.StaticNATArg.AddressRange
+	(*StaticNATArg_AddressRangePair)(nil),                   // 128: bess.pb.StaticNATArg.AddressRangePair
+	(*RandomUpdateArg_Field)(nil),                           // 129: bess.pb.RandomUpdateArg.Field
+	(*SetMetadataArg_Attribute)(nil),                        // 130: bess.pb.SetMetadataArg.Attribute
+	(*UpdateArg_Field)(nil),                                 // 131: bess.pb.UpdateArg.Field
+	(*WildcardMatchArg_IndexSet)(nil),                       // 132: bess.pb.WildcardMatchArg.IndexSet
+	nil,                                                     // 133: bess.pb.WorkerSplitArg.WorkerGatesEntry
+	(*FlowMeasureReadResponse_Statistic)(nil),               // 134: bess.pb.FlowMeasureReadResponse.Statistic
+	(*FlowMeasureReadResponse_Statistic_Histogram)(nil),     // 135: bess.pb.FlowMeasureReadResponse.Statistic.Histogram
+	(*GtpuPathMonitoringCommandReadResponse_Statistic)(nil), // 136: bess.pb.GtpuPathMonitoringCommandReadResponse.Statistic
+	(*FieldData)(nil),                                       // 137: bess.pb.FieldData
+	(*Field)(nil),                                           // 138: bess.pb.Field
+	(*Error)(nil),                                           // 139: bess.pb.Error
 }
 var file_module_msg_proto_depIdxs = []int32{
-	140, // 0: bess.pb.ExactMatchCommandAddArg.fields:type_name -> bess.pb.FieldData
-	140, // 1: bess.pb.ExactMatchCommandAddArg.values:type_name -> bess.pb.FieldData
-	140, // 2: bess.pb.ExactMatchCommandDeleteArg.fields:type_name -> bess.pb.FieldData
-	141, // 3: bess.pb.HashLBCommandSetModeArg.fields:type_name -> bess.pb.Field
+	137, // 0: bess.pb.ExactMatchCommandAddArg.fields:type_name -> bess.pb.FieldData
+	137, // 1: bess.pb.ExactMatchCommandAddArg.values:type_name -> bess.pb.FieldData
+	137, // 2: bess.pb.ExactMatchCommandDeleteArg.fields:type_name -> bess.pb.FieldData
+	138, // 3: bess.pb.HashLBCommandSetModeArg.fields:type_name -> bess.pb.Field
 	9,   // 4: bess.pb.IPLookupCommandDumpResponse.routes:type_name -> bess.pb.IPLookupCommandAddArg
 	10,  // 5: bess.pb.IPLookupCommandApplyArg.deletes:type_name -> bess.pb.IPLookupCommandDeleteArg
 	9,   // 6: bess.pb.IPLookupCommandApplyArg.adds:type_name -> bess.pb.IPLookupCommandAddArg
-	142, // 7: bess.pb.IPLookupCommandApplyResponse.deletes:type_name -> bess.pb.Error
-	142, // 8: bess.pb.IPLookupCommandApplyResponse.adds:type_name -> bess.pb.Error
-	119, // 9: bess.pb.L2ForwardCommandAddArg.entries:type_name -> bess.pb.L2ForwardCommandAddArg.Entry
-	120, // 10: bess.pb.MeasureCommandGetSummaryResponse.latency:type_name -> bess.pb.MeasureCommandGetSummaryResponse.Histogram
-	120, // 11: bess.pb.MeasureCommandGetSummaryResponse.jitter:type_name -> bess.pb.MeasureCommandGetSummaryResponse.Histogram
-	140, // 12: bess.pb.WildcardMatchCommandAddArg.values:type_name -> bess.pb.FieldData
-	140, // 13: bess.pb.WildcardMatchCommandAddArg.masks:type_name -> bess.pb.FieldData
-	140, // 14: bess.pb.WildcardMatchCommandAddArg.valuesv:type_name -> bess.pb.FieldData
-	140, // 15: bess.pb.WildcardMatchCommandDeleteArg.values:type_name -> bess.pb.FieldData
-	140, // 16: bess.pb.WildcardMatchCommandDeleteArg.masks:type_name -> bess.pb.FieldData
-	121, // 17: bess.pb.ACLArg.rules:type_name -> bess.pb.ACLArg.Rule
-	122, // 18: bess.pb.BPFArg.filters:type_name -> bess.pb.BPFArg.Filter
-	141, // 19: bess.pb.ExactMatchArg.fields:type_name -> bess.pb.Field
-	140, // 20: bess.pb.ExactMatchArg.masks:type_name -> bess.pb.FieldData
-	141, // 21: bess.pb.ExactMatchArg.values:type_name -> bess.pb.Field
-	140, // 22: bess.pb.ExactMatchArg.masksv:type_name -> bess.pb.FieldData
+	139, // 7: bess.pb.IPLookupCommandApplyResponse.deletes:type_name -> bess.pb.Error
+	139, // 8: bess.pb.IPLookupCommandApplyResponse.adds:type_name -> bess.pb.Error
+	117, // 9: bess.pb.L2ForwardCommandAddArg.entries:type_name -> bess.pb.L2ForwardCommandAddArg.Entry
+	118, // 10: bess.pb.MeasureCommandGetSummaryResponse.latency:type_name -> bess.pb.MeasureCommandGetSummaryResponse.Histogram
+	118, // 11: bess.pb.MeasureCommandGetSummaryResponse.jitter:type_name -> bess.pb.MeasureCommandGetSummaryResponse.Histogram
+	137, // 12: bess.pb.WildcardMatchCommandAddArg.values:type_name -> bess.pb.FieldData
+	137, // 13: bess.pb.WildcardMatchCommandAddArg.masks:type_name -> bess.pb.FieldData
+	137, // 14: bess.pb.WildcardMatchCommandAddArg.valuesv:type_name -> bess.pb.FieldData
+	137, // 15: bess.pb.WildcardMatchCommandDeleteArg.values:type_name -> bess.pb.FieldData
+	137, // 16: bess.pb.WildcardMatchCommandDeleteArg.masks:type_name -> bess.pb.FieldData
+	119, // 17: bess.pb.ACLArg.rules:type_name -> bess.pb.ACLArg.Rule
+	120, // 18: bess.pb.BPFArg.filters:type_name -> bess.pb.BPFArg.Filter
+	138, // 19: bess.pb.ExactMatchArg.fields:type_name -> bess.pb.Field
+	137, // 20: bess.pb.ExactMatchArg.masks:type_name -> bess.pb.FieldData
+	138, // 21: bess.pb.ExactMatchArg.values:type_name -> bess.pb.Field
+	137, // 22: bess.pb.ExactMatchArg.masksv:type_name -> bess.pb.FieldData
 	2,   // 23: bess.pb.ExactMatchConfig.rules:type_name -> bess.pb.ExactMatchCommandAddArg
-	123, // 24: bess.pb.GenericEncapArg.fields:type_name -> bess.pb.GenericEncapArg.EncapField
-	141, // 25: bess.pb.HashLBArg.fields:type_name -> bess.pb.Field
-	124, // 26: bess.pb.MetadataTestArg.read:type_name -> bess.pb.MetadataTestArg.ReadEntry
-	125, // 27: bess.pb.MetadataTestArg.write:type_name -> bess.pb.MetadataTestArg.WriteEntry
-	126, // 28: bess.pb.MetadataTestArg.update:type_name -> bess.pb.MetadataTestArg.UpdateEntry
-	128, // 29: bess.pb.NATArg.ext_addrs:type_name -> bess.pb.NATArg.ExternalAddress
-	130, // 30: bess.pb.StaticNATArg.pairs:type_name -> bess.pb.StaticNATArg.AddressRangePair
-	131, // 31: bess.pb.RandomUpdateArg.fields:type_name -> bess.pb.RandomUpdateArg.Field
-	132, // 32: bess.pb.SetMetadataArg.attrs:type_name -> bess.pb.SetMetadataArg.Attribute
-	133, // 33: bess.pb.UpdateArg.fields:type_name -> bess.pb.UpdateArg.Field
-	134, // 34: bess.pb.UrlFilterArg.blacklist:type_name -> bess.pb.UrlFilterArg.Url
-	134, // 35: bess.pb.UrlFilterConfig.blacklist:type_name -> bess.pb.UrlFilterArg.Url
-	141, // 36: bess.pb.WildcardMatchArg.fields:type_name -> bess.pb.Field
-	141, // 37: bess.pb.WildcardMatchArg.values:type_name -> bess.pb.Field
-	135, // 38: bess.pb.WildcardMatchArg.index_sets:type_name -> bess.pb.WildcardMatchArg.IndexSet
-	35,  // 39: bess.pb.WildcardMatchConfig.rules:type_name -> bess.pb.WildcardMatchCommandAddArg
-	136, // 40: bess.pb.WorkerSplitArg.worker_gates:type_name -> bess.pb.WorkerSplitArg.WorkerGatesEntry
-	141, // 41: bess.pb.QosArg.fields:type_name -> bess.pb.Field
-	141, // 42: bess.pb.QosArg.values:type_name -> bess.pb.Field
-	140, // 43: bess.pb.QosCommandAddArg.fields:type_name -> bess.pb.FieldData
-	140, // 44: bess.pb.QosCommandAddArg.values:type_name -> bess.pb.FieldData
-	140, // 45: bess.pb.QosCommandDeleteArg.fields:type_name -> bess.pb.FieldData
-	137, // 46: bess.pb.FlowMeasureReadResponse.statistics:type_name -> bess.pb.FlowMeasureReadResponse.Statistic
-	139, // 47: bess.pb.GtpuPathMonitoringCommandReadResponse.statistics:type_name -> bess.pb.GtpuPathMonitoringCommandReadResponse.Statistic
-	140, // 48: bess.pb.GenericEncapArg.EncapField.value:type_name -> bess.pb.FieldData
-	127, // 49: bess.pb.NATArg.ExternalAddress.port_ranges:type_name -> bess.pb.NATArg.PortRange
-	129, // 50: bess.pb.StaticNATArg.AddressRangePair.int_range:type_name -> bess.pb.StaticNATArg.AddressRange
-	129, // 51: bess.pb.StaticNATArg.AddressRangePair.ext_range:type_name -> bess.pb.StaticNATArg.AddressRange
-	138, // 52: bess.pb.FlowMeasureReadResponse.Statistic.latency:type_name -> bess.pb.FlowMeasureReadResponse.Statistic.Histogram
-	138, // 53: bess.pb.FlowMeasureReadResponse.Statistic.jitter:type_name -> bess.pb.FlowMeasureReadResponse.Statistic.Histogram
-	54,  // [54:54] is the sub-list for method output_type
-	54,  // [54:54] is the sub-list for method input_type
-	54,  // [54:54] is the sub-list for extension type_name
-	54,  // [54:54] is the sub-list for extension extendee
-	0,   // [0:54] is the sub-list for field type_name
+	121, // 24: bess.pb.GenericEncapArg.fields:type_name -> bess.pb.GenericEncapArg.EncapField
+	138, // 25: bess.pb.HashLBArg.fields:type_name -> bess.pb.Field
+	122, // 26: bess.pb.MetadataTestArg.read:type_name -> bess.pb.MetadataTestArg.ReadEntry
+	123, // 27: bess.pb.MetadataTestArg.write:type_name -> bess.pb.MetadataTestArg.WriteEntry
+	124, // 28: bess.pb.MetadataTestArg.update:type_name -> bess.pb.MetadataTestArg.UpdateEntry
+	126, // 29: bess.pb.NATArg.ext_addrs:type_name -> bess.pb.NATArg.ExternalAddress
+	128, // 30: bess.pb.StaticNATArg.pairs:type_name -> bess.pb.StaticNATArg.AddressRangePair
+	129, // 31: bess.pb.RandomUpdateArg.fields:type_name -> bess.pb.RandomUpdateArg.Field
+	130, // 32: bess.pb.SetMetadataArg.attrs:type_name -> bess.pb.SetMetadataArg.Attribute
+	131, // 33: bess.pb.UpdateArg.fields:type_name -> bess.pb.UpdateArg.Field
+	138, // 34: bess.pb.WildcardMatchArg.fields:type_name -> bess.pb.Field
+	138, // 35: bess.pb.WildcardMatchArg.values:type_name -> bess.pb.Field
+	132, // 36: bess.pb.WildcardMatchArg.index_sets:type_name -> bess.pb.WildcardMatchArg.IndexSet
+	35,  // 37: bess.pb.WildcardMatchConfig.rules:type_name -> bess.pb.WildcardMatchCommandAddArg
+	133, // 38: bess.pb.WorkerSplitArg.worker_gates:type_name -> bess.pb.WorkerSplitArg.WorkerGatesEntry
+	138, // 39: bess.pb.QosArg.fields:type_name -> bess.pb.Field
+	138, // 40: bess.pb.QosArg.values:type_name -> bess.pb.Field
+	137, // 41: bess.pb.QosCommandAddArg.fields:type_name -> bess.pb.FieldData
+	137, // 42: bess.pb.QosCommandAddArg.values:type_name -> bess.pb.FieldData
+	137, // 43: bess.pb.QosCommandDeleteArg.fields:type_name -> bess.pb.FieldData
+	134, // 44: bess.pb.FlowMeasureReadResponse.statistics:type_name -> bess.pb.FlowMeasureReadResponse.Statistic
+	136, // 45: bess.pb.GtpuPathMonitoringCommandReadResponse.statistics:type_name -> bess.pb.GtpuPathMonitoringCommandReadResponse.Statistic
+	137, // 46: bess.pb.GenericEncapArg.EncapField.value:type_name -> bess.pb.FieldData
+	125, // 47: bess.pb.NATArg.ExternalAddress.port_ranges:type_name -> bess.pb.NATArg.PortRange
+	127, // 48: bess.pb.StaticNATArg.AddressRangePair.int_range:type_name -> bess.pb.StaticNATArg.AddressRange
+	127, // 49: bess.pb.StaticNATArg.AddressRangePair.ext_range:type_name -> bess.pb.StaticNATArg.AddressRange
+	135, // 50: bess.pb.FlowMeasureReadResponse.Statistic.latency:type_name -> bess.pb.FlowMeasureReadResponse.Statistic.Histogram
+	135, // 51: bess.pb.FlowMeasureReadResponse.Statistic.jitter:type_name -> bess.pb.FlowMeasureReadResponse.Statistic.Histogram
+	52,  // [52:52] is the sub-list for method output_type
+	52,  // [52:52] is the sub-list for method input_type
+	52,  // [52:52] is the sub-list for extension type_name
+	52,  // [52:52] is the sub-list for extension extendee
+	0,   // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_module_msg_proto_init() }
@@ -8733,25 +8562,25 @@ func file_module_msg_proto_init() {
 		(*TimestampArg_Offset)(nil),
 		(*TimestampArg_AttrName)(nil),
 	}
-	file_module_msg_proto_msgTypes[106].OneofWrappers = []any{
+	file_module_msg_proto_msgTypes[104].OneofWrappers = []any{
 		(*QosCommandAddArg_DeductLen)(nil),
 	}
-	file_module_msg_proto_msgTypes[123].OneofWrappers = []any{
+	file_module_msg_proto_msgTypes[121].OneofWrappers = []any{
 		(*GenericEncapArg_EncapField_Attribute)(nil),
 		(*GenericEncapArg_EncapField_Value)(nil),
 	}
-	file_module_msg_proto_msgTypes[132].OneofWrappers = []any{
+	file_module_msg_proto_msgTypes[130].OneofWrappers = []any{
 		(*SetMetadataArg_Attribute_ValueInt)(nil),
 		(*SetMetadataArg_Attribute_ValueBin)(nil),
 	}
-	file_module_msg_proto_msgTypes[135].OneofWrappers = []any{}
+	file_module_msg_proto_msgTypes[132].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_module_msg_proto_rawDesc), len(file_module_msg_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   140,
+			NumMessages:   137,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
