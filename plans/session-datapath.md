@@ -165,25 +165,20 @@ type Programmer interface {
     // own, unless the Result says otherwise. A session with no rules is removed.
     // Entries already in place are not written again.
     // The caller must not change s during the call; Apply keeps no part of it.
-    // ctx limits how long Apply waits, not how long its commands run.
     Apply(ctx context.Context, s Session) Result
 }
 
 // A Result says how an Apply went. Both can be true.
 type Result struct {
     Refused   bool // a rule cannot be compiled, or BESS declined a command
-    Unsettled bool // an entry of s may not be as wanted, now or later
+    Unsettled bool // an entry of s is not known to be as wanted
 }
 ```
 
-`Refused` is about this call's commands. `Unsettled` is about the session's entries,
-so it is also true when every command of this call was answered but an earlier one,
-still unanswered, could change an entry afterwards. The adapter finishes unsettled
-entries itself once the late answers arrive (section 3), so a caller never has to call
-again for the tables to become right. It needs another `Apply` only to learn that they
-are. The exception is a lost connection to `bessd`, after which the next `Apply` writes
-the entries. After a refusal, calling `Apply` again retries what is not known to be in
-place.
+`Refused` is about this call's commands. `Unsettled` is about the session's entries: a
+command for one of them got no answer, in this call or shortly before, so BESS may hold
+something else (section 3). After either, calling `Apply` again retries what is not
+known to be in place.
 
 A `Session` holds slices, so passing it by value does not copy its rules. The function
 that builds one from a `PFCPSession` therefore copies them, including the QER list of
@@ -210,9 +205,9 @@ goes back to the pool, only when the result is neither refused nor unsettled.
 Association release differs in one way: the control plane is gone and nobody retries, so
 it drops the session in any case, as today. The rule for the address still holds. If
 the second attempt is refused or unsettled, the address is held until the agent
-restarts and clears the tables. The adapter finishes unsettled entries, but a refused
-one stays until then, and a new session with the same address could match it. A rule
-that may still be duplicating is reported to the administration function.
+restarts and clears the tables, because an entry that is left could match a new session
+with the same address. A rule that may still be duplicating is reported to the
+administration function.
 
 Today a refusal gives the address back, because the only rules BESS refuses to delete
 are malformed ones that it never took. The plan does not rely on that. The main such
@@ -240,8 +235,7 @@ Inside the BESS adapter:
    one-second limit.
 4. **Record** each answer. A write that BESS took is recorded with its value, and an
    answered deletion drops the entry; "not found" counts as deleted, as it does now.
-   Anything else is recorded as unknown, and so is an entry with an earlier command
-   still unanswered.
+   Anything else is recorded as unknown.
 
 The record replaces every item in the list under "The problem" above. For
 example, undoing a refused modification needs no ordering rule: `Apply(old)`
@@ -254,32 +248,24 @@ share. It is held to change what a session calls for, to compare, and to record 
 answer, but not while waiting for BESS.
 
 **Commands that land late.** `bessd` runs a command when it gets its lock, even if the
-agent has given up on it by then. An unanswered write can therefore land after a later
-write or deletion of the same key, and undo it. So an entry counts as settled only
-when its last command was answered and no earlier command for the same key is still
-unanswered. When the last late answer for a key arrives, the adapter sends the command
-for what is wanted by then, without waiting for another `Apply`. A modification that
-was refused and undone, or a session that was refused, is then cleaned up even if the
-control plane never mentions it again. This acts only on late answers. An entry whose
-command was refused waits for the next `Apply`, as today. Open question 3 is about
-this approach.
+agent has given up on it by then. An unanswered write can therefore land after the next
+write or deletion of the same key, and undo it. So one answer is not enough to settle
+such an entry. After an unanswered command, the entry stays unknown, and tied to its
+session, until two later commands for it have been answered. Since `Apply` sends at most
+one command for a key, the second comes with the next `Apply` of the session:
 
-For this to work, a command must outlive the `Apply` that sent it. Commands run in a
-context that belongs to the adapter. It keeps the values of the context of the caller,
-such as the quiet marker (section 4), but not its cancellation or deadline. The
-one-second limit ends only the waiting. A command itself ends in one of three ways:
+- A deletion right after an unanswered write is refused once, as unsettled. It succeeds
+  when the control plane retries.
+- An establishment that is refused after an unanswered write keeps its session, as
+  today. Releasing the association deletes the entries again.
+- A modification that is undone after an unanswered write leaves the entry unknown. The
+  next message for the session writes it again, or the next poll if it has URRs.
 
-- `bessd` answers it.
-- The connection is lost. gRPC then fails every command in progress, and their entries
-  are recorded as unknown. The next `Apply` after reconnecting writes them.
-- The agent shuts down. The adapter cancels its commands and waits for them to end.
+Nothing runs in the background. Until that next `Apply`, a late write can leave the
+wrong value in an entry, as it can today. Open question 3 is about this.
 
-If `bessd` hangs but the connection stays up, none of these happens. So that commands
-do not pile up, a key has at most two outstanding: a late one and one sent after it.
-If both are late, an `Apply` changes what is wanted and returns unsettled without
-sending anything for that key. The entry is finished when the answers arrive, or by the
-next `Apply` after the connection is lost. Nothing is lost by not sending a third, since
-`bessd` runs commands one at a time and would not get to it either.
+A lost connection counts as no answer. When the agent reconnects, it marks every entry
+unknown.
 
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
@@ -308,21 +294,21 @@ last. With a fixed order, the tables depend only on the sessions that exist and 
 order in which they were established.
 
 Commands for one key are sent one at a time, whichever session they are for. An `Apply`
-that finds a command for its key in progress waits for the answer, but only until that
-command reaches its one-second limit. It then compares again and sends what is wanted by
-then, if BESS is not known to hold it. Two sessions established at the same moment
-therefore end with the value of the newer one, in whatever order they reach the key.
-No `Apply` waits longer than its own limit, even if a command is never answered.
+that finds a command for its key in progress waits until that command is answered or
+reaches its one-second limit. It then compares again and sends what is wanted by then,
+if BESS is not known to hold it. Two sessions established at the same moment therefore
+end with the value of the newer one, in whatever order they reach the key. An `Apply`
+that reaches its own limit while waiting leaves the entry unknown.
 
 **Path monitoring.** Writing a FAR has an effect outside the four tables. If path
 monitoring is on, `addFAR` registers the gNB address of the FAR with the
 `gtpuPathMonitoring` module, and `delFAR` removes it. The module counts registrations
 per address, so each FAR must register once. The adapter keeps this, and the map of
 registered addresses that goes with it (`pathMonitoringGnbs`). It moves the registration
-when BESS answers the write or deletion of the FAR entry, also when that answer is late.
-A FAR entry that is not written again needs no change. As today, the result does not
-affect the `Result` of the `Apply`. `Assume` records the address too, so that
-`simulate delete` can remove it.
+when BESS has answered the write or deletion of the FAR entry. A FAR entry that is not
+written again needs no change. As today, a failed registration is logged and not
+retried, and does not affect the result of `Apply`. `Assume` (section 5) records the
+address too, so that `simulate delete` can remove it.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -344,8 +330,7 @@ requirements that the new call has to keep:
 
 - **Its writes leave no trace** in the general log or in
   `upf_datapath_write_duration_seconds`. The quiet marker is already carried in
-  the context (`withoutGeneralLog`), so `Apply` takes it from there, for both. If a
-  late answer makes the adapter send such a write again, that is quiet too.
+  the context (`withoutGeneralLog`), so `Apply` takes it from there, for both.
 - **Only the interception code decides `Duplicate`.** A pass writes it to BESS, but not
   to the stored session, so the stored value may be out of date. Today this does no
   harm to the quota poll, which writes only QERs. With `Apply`, a poll or a rollback
@@ -372,11 +357,12 @@ statistics, and interception's shipper and drop monitor. They get small
 interfaces with plain types when `bess.go` moves.
 
 The simulator (`grpcsim.go`) also uses `SendMsgToUPF`. `simulate delete` runs in a
-separate process from `simulate create` and skips the clear at startup, so its record
-is empty and `Apply` of an empty session would find nothing to delete. The adapter gets
-an `Assume(session)` for it, which records the entries of a session as unknown without
-sending anything. The simulator generates the same sessions again, assumes them, and
-then removes them with `Apply`. Nothing else uses `Assume`.
+separate process from `simulate create` and skips the clear at startup, so its record is
+empty and `Apply` of an empty session would find nothing to delete. The adapter gets an
+`Assume(session)` for it, which records the entries of a session as unknown without
+sending anything. No command is unanswered here, so one answered deletion settles them.
+The simulator generates the same sessions again, assumes them, and then removes them
+with `Apply`. Nothing else uses `Assume`.
 
 ## Alternatives considered
 
@@ -388,6 +374,13 @@ left, so the callers would still have to track it.
 to ask all three modules about one session. It is the better answer after a
 `bessd` restart, and can be added behind `Apply` later. It is not needed to fix
 the problems above.
+
+**Finish late commands in the background.** The adapter would keep waiting for the
+answers after `Apply` returns, and then correct the entries they could have changed. A
+late write would be corrected without another message for the session. But commands
+would have to outlive the call that sent them, with a limit on how many can pile up
+and rules for a lost connection and for shutdown. This can be added behind `Apply` later
+if late writes turn out to matter.
 
 **Fix the two open cases in the current code.** Each is a small change: add the
 old keys to a modification's deletions. That would be the tenth and eleventh fix
@@ -423,17 +416,14 @@ know what to delete.
    allows for the first: it keeps the session, and releasing the association deletes
    its rules again. Nothing allows for the second.
 
-   *Proposed:* `Apply` still returns at the time limit, but does not cancel its
-   commands. The adapter goes on waiting for their answers in the background, and then
-   finishes the entries they could have changed, as section 3 describes. If the
-   connection to `bessd` is lost, every entry is unsettled until it is written again.
-   The cost is that deleting a session is refused while one of its earlier commands is
-   unanswered. The entries are removed either way, but the session and its UE address
-   are kept until the control plane retries or the association is released.
+   *Proposed:* do not count an entry as settled until two commands after the unanswered
+   one have been answered, as section 3 describes. The cost is that deleting a session
+   right after an unanswered write is refused once, and succeeds when the control plane
+   retries. A late write can stay wrong until the next message for the session, as
+   today.
 
-   Is there a control plane that does not retry a refused deletion? If so, the adapter
-   could tell the handler when the entries are gone, and the handler could drop the
-   session then.
+   Is there a control plane that does not retry a refused deletion? If so, the handler
+   could make the second attempt itself.
 
 ## Testing
 
@@ -451,16 +441,11 @@ succeeded. Deleting the session must leave the tables empty. Until PR 5, sequenc
 that change the session QER are left out, because the old choice can stay.
 
 **Late commands and shared keys.** The same test runs with commands that `fake_bess`
-holds back and runs later, and with sessions that share a `pdrLookup` key. After the
-late answers arrive, and with no further `Apply`, the tables must hold what the
-remaining sessions call for. Cases with a shared key include modifying the older
-session, which must leave the entry alone, and two `Apply` calls at once with their
-commands answered in either order, run with the race detector.
-
-More cases cover the life of a command. One that is never answered must not stop a later
-`Apply` from sending its own, but many `Apply` calls must leave at most two outstanding
-for a key. One whose caller cancels must still be finished. One cut off by a lost
-connection must be written again by the next `Apply`.
+holds back and runs after the next one for the same key, and with sessions that share a
+`pdrLookup` key. Once every session has had an `Apply` that is neither refused nor
+unsettled, the tables must hold what the sessions call for. Cases with a shared key
+include modifying the older session, which must leave the entry alone, and two `Apply`
+calls at once with their commands answered in either order, run with the race detector.
 
 **Interception.** With a task activated or withdrawn after the session was stored, a
 quota poll must not change duplication, and a refused modification must leave it as the
@@ -528,21 +513,21 @@ Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 
   would now write only what changed. On reconnecting, the adapter marks every entry
   unknown, so the next `Apply` of a session writes all of it. PR 3 includes this, and
   the retried clear at startup.
-- **A lost connection while `bessd` keeps running.** `bessd` may still run a command it
-  received before the connection was lost, and the agent will not get its answer. If
-  that happens after the entry is written again, the record is wrong. Both processes
-  run in one pod, so this should be rare, and it can happen today as well. The plan
-  accepts it, and its promise that the tables hold what is wanted does not cover this
-  case. Closing the gap needs a way to tell old commands from new in `bessd`, or to
-  read the tables back (see "Alternatives considered").
+- **A write that lands very late.** If an unanswered command lands after two later ones
+  for the same key have been answered, the record is wrong. The second comes with a
+  later `Apply`, so `bessd` would have to hold the old command back all that time. The
+  same is true of a command `bessd` received before the connection was lost. This should
+  be rare, and it can happen today as well. The plan accepts it. Closing the gap needs a
+  way to tell old commands from new in `bessd`, or to read the tables back (see
+  "Alternatives considered").
 
 ## Definition of done
 
 - [ ] `SendMsgToUPF`, `SendMsgToUPFWithCompletion` and `upfMsgType` are gone.
 - [ ] The PFCP handlers contain no rollback ordering and no knowledge of BESS keys.
-- [ ] After any accepted sequence of messages, the tables match those of a new
-      session with the same rules, and deleting the session leaves none of its
-      entries. The exception is a connection lost while `bessd` keeps running (see
-      "Risks").
+- [ ] After any accepted sequence of messages, once an `Apply` is neither refused nor
+      unsettled, the tables match those of a new session with the same rules, and
+      deleting the session leaves none of its entries. The exception is a write that
+      lands very late (see "Risks").
 - [ ] No file in `pfcpiface` imports `bess_pb`.
 - [ ] The unary and linerate suites match main on hardware.
