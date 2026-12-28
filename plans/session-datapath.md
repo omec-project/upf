@@ -194,21 +194,23 @@ Handlers use it like this:
 |---|---|---|
 | Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request. Keep the session if that is refused or unsettled; today it is kept if unfinished |
 | Modification | `Apply(new)` | `Apply(old)`, and refuse the request |
-| Deletion | `Apply` of the empty session | Keep the session, and refuse the request |
+| Deletion | `Apply` of the empty session, again if refused or unsettled | Keep the session, and refuse the request |
 | Association release | `Apply` of the empty session, again if refused or unsettled | Report it, drop the session, and hold its UE address |
 | Quota poll | `Apply(session)` | Try again at the next poll, as today |
 
-The rules for answering PFCP do not change. A refusal is answered as a rejection.
-A result that is only unsettled is answered as accepted, except for a deletion, which
-is refused so the control plane retries. The session is dropped, and its UE address
-goes back to the pool, only when the result is neither refused nor unsettled.
+The rules for answering PFCP do not change. A refusal is answered as a rejection. A
+result that is only unsettled is answered as accepted, except for a deletion, which is
+refused if the second attempt is still unsettled. TS 29.244 accepts a deletion only if
+it succeeded (clause 6.3.4.3), and does not say that the control plane retries a refused
+one, so the handler makes the second attempt itself. The session is dropped, and its UE
+address goes back to the pool, only when the result is neither refused nor unsettled.
 
-Association release differs in one way: the control plane is gone and nobody retries, so
-it drops the session in any case, as today. The rule for the address still holds. If
-the second attempt is refused or unsettled, the address is held until the agent
-restarts and clears the tables, because an entry that is left could match a new session
-with the same address. A rule that may still be duplicating is reported to the
-administration function.
+Association release differs in one way: the control plane is gone, so it drops the
+session in any case, as today. The rule for the address still holds. If the second
+attempt is refused or unsettled, the address is held until the agent restarts and clears
+the tables, because an entry that is left could match a new session with the same
+address. A rule that may still be duplicating is reported to the administration
+function.
 
 Today a refusal gives the address back, because the only rules BESS refuses to delete
 are malformed ones that it never took. The plan does not rely on that. The main such
@@ -259,8 +261,7 @@ such an entry. After an unanswered command, the entry stays unknown, and tied to
 session, until two later commands for it have been answered. Since `Apply` sends at most
 one command for a key, the second comes with the next `Apply` of the session:
 
-- A deletion right after an unanswered write is refused once, as unsettled. It succeeds
-  when the control plane retries.
+- A deletion makes its second attempt at once, so it can settle such an entry itself.
 - An establishment that is refused after an unanswered write keeps its session, as
   today. Releasing the association deletes the entries again.
 - A modification that is undone after an unanswered write leaves the entry unknown. The
@@ -276,7 +277,9 @@ unknown.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
 and a new session with the same UE address, use the same entry. Today the last write
 wins, whichever session it is for, and deleting either session removes the entry of
-both.
+both. TS 29.244 (clause 5.2.1) does not let a control plane provision overlapping PDRs
+in two sessions, apart from cases such as multicast, so the UPF is free to choose what
+happens if one does.
 
 So the record is kept per key, not per session. For each key it has the value BESS
 holds, or unknown, and the value each session calls for. If several sessions call for a
@@ -387,6 +390,9 @@ know what to delete.
 
 ## Open questions
 
+References are to TS 29.244 V17.9.0. It says what a session's rules mean, but not how a
+UPF should program them.
+
 1. **A PDR whose only QER is the session QER.** Its entry names that QER, which has
    no `appQERLookup` entry, so its packets are dropped. If the QER was an
    application QER earlier, the entry it left behind lets them through. So today
@@ -397,13 +403,32 @@ know what to delete.
    passes traffic on without metering it. The session QER then applies the rate. This
    is what the control plane asked for, and it depends only on the session's rules.
 
+   A PDR with no QER is dropped today for the same reason, though the specification
+   allows it (clause 5.2.1). It is treated the same way: its entry names the lowest QER
+   ID that the session does not use, with an `appQERLookup` entry that passes traffic
+   without metering it.
+
 2. **Choosing the session QER.** `MarkSessionQer` picks the QER that every PDR
    shares, with no guaranteed rate and the highest uplink rate. When a
    modification leaves no such QER, the old choice stays.
 
    *Proposed:* move the choice into the adapter, since the two meter tables are a
    BESS detail, and make it from the current rules each time. If no QER qualifies,
-   there is no session QER, and each one is an application QER.
+   there is no session QER, and each one is an application QER. PFCP has no label for a
+   session QER either: only the PDRs that refer to it show what it is for.
+
+   *To solve before PR 5:* flows with a guaranteed rate. Clause 5.4.4 attaches the
+   session QER to all the PDRs of the session, but for 5G clause 7.5.2.5 describes
+   the session limit (`Session-AMBR`) as that of a QER shared by the PDRs of the
+   flows without a guaranteed rate. If a control plane adds a flow with a guaranteed
+   rate whose PDRs do not refer to it, no QER is shared by every PDR. Today the old
+   choice stays, and the limit with it. Choosing afresh would drop the limit. Leaving
+   such PDRs out of the choice is not enough, because `sessionQERLookup` applies to
+   all the traffic of a session, so the limit would also apply to the guaranteed
+   flow. A session established with such a flow has no session limit today.
+
+   Do the control planes used with this UPF attach the session QER to the PDRs of
+   guaranteed flows too? If so, this case does not arise.
 
 3. **A write that lands late.** A write that got no answer may take effect after a
    later command for the same entry has been answered, and undo it: a deleted entry
@@ -412,13 +437,10 @@ know what to delete.
    its rules again. Nothing allows for the second.
 
    *Proposed:* do not count an entry as settled until two commands after the unanswered
-   one have been answered, as section 3 describes. The cost is that deleting a session
-   right after an unanswered write is refused once, and succeeds when the control plane
-   retries. A late write can stay wrong until the next message for the session, as
-   today.
-
-   Is there a control plane that does not retry a refused deletion? If so, the handler
-   could make the second attempt itself.
+   one have been answered, as section 3 describes. A deletion makes both attempts
+   itself, at the cost of waiting for a second round of commands. In other cases a late
+   write can stay wrong until the next message for the session, as today, although a
+   refused modification should leave the session as it was (clause 6.3.3.3).
 
 ## Testing
 
@@ -455,8 +477,8 @@ address must not go to another session.
 A separate test starts the agent with leftover entries and a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
-tables of cases, such as a session QER that comes first in the list of a PDR, and a
-change to only a rate, a burst size, a gate or a precedence. The
+tables of cases, such as a session QER that comes first in the list of a PDR, a PDR
+with no QER, and a change to only a rate, a burst size, a gate or a precedence. The
 existing tests of rule translation move to them.
 
 **Existing tests.** 21 test files use `SendMsgToUPF`, many to check the order of
@@ -510,12 +532,13 @@ Open questions 1 and 3 have to be settled before PR 3, and question 2 before PR 
   unknown, so the next `Apply` of a session writes all of it. PR 3 includes this, and
   the retried clear at startup.
 - **A write that lands very late.** If an unanswered command lands after two later ones
-  for the same key have been answered, the record is wrong. The second comes with a
-  later `Apply`, so `bessd` would have to hold the old command back all that time. The
-  same is true of a command `bessd` received before the connection was lost. This should
-  be rare, and it can happen today as well. The plan accepts it. Closing the gap needs a
-  way to tell old commands from new in `bessd`, or to read the tables back (see
-  "Alternatives considered").
+  for the same key have been answered, the record is wrong. The first of these is sent
+  at least a second after the unanswered one, when its time limit has passed, so `bessd`
+  would have to hold the old command back for longer than that. The same is true of a
+  command `bessd` received before the connection was lost. This should be rare, and it
+  can happen today as well. The plan accepts it. Closing the gap needs a way to tell old
+  commands from new in `bessd`, or to read the tables back (see "Alternatives
+  considered").
 
 ## Definition of done
 
