@@ -138,12 +138,13 @@ type Session struct {
 - `QER` has its ID, QoS flow ID, gate for each direction, and rates.
 
 `Blocked` stops the traffic of one PDR whatever its QERs say. It replaces the quota
-gate, which closes a QER and so also stops every other PDR that uses it. The usage
-code knows which PDRs a used-up quota stops. For those, the adapter writes in the
-`pdrLookup` entry the highest QER ID that the session does not use. That ID has no
-`appQERLookup` entry, so the lookup misses, and both pipelines drop the packet. A low ID
-could be that of a QER just removed, whose entry may still be there. Other PDRs keep
-their own QERs, so they are not affected.
+gate, which closes a QER and so also stops every other PDR that uses it. The usage code
+knows which PDRs a used-up quota stops. For those, the adapter writes a reserved QER ID,
+`0xFFFFFFFF`, in the `pdrLookup` entry. That ID never has an `appQERLookup` entry, so
+the lookup misses, and both pipelines drop the packet. Other PDRs keep their own QERs,
+so they are not affected. TS 29.244 (clause 8.2.75) sets IDs with the top bit aside for
+rules predefined in the UPF, and this UPF has none, so a control plane does not assign
+them. The adapter refuses a QER with a reserved ID.
 
 Until PR 5, `QER` also has `Session`, which says that `MarkSessionQer` chose it as the
 session QER, as `qosLevel` does today. The adapter uses the flag as given. PR 5 moves
@@ -192,18 +193,23 @@ Handlers use it like this:
 
 | Handler | Calls | On refusal |
 |---|---|---|
-| Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request. Keep the session if that is refused or unsettled; today it is kept if unfinished |
+| Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request. Keep the session if its entries are not known to be gone; today it is kept if unfinished |
 | Modification | `Apply(new)` | `Apply(old)`, and refuse the request |
-| Deletion | `Apply` of the empty session, again if refused or unsettled | Keep the session, and refuse the request |
-| Association release | `Apply` of the empty session, again if refused or unsettled | Report it, drop the session, and hold its UE address |
+| Deletion | `Apply` of the empty session | Keep the session, and refuse the request |
+| Association release | `Apply` of the empty session | Report it, drop the session, and hold its UE address |
 | Quota poll | `Apply(session)` | Try again at the next poll, as today |
+
+An `Apply` that removes a session or undoes a change is tried a second time at once if
+it is refused or unsettled. Only the second result counts. This is the same for all four
+handlers. If BESS does not answer at all, a refused request then takes three rounds of
+one second, where today it takes two. The omec-project SMF waits nine.
 
 The rules for answering PFCP do not change. A refusal is answered as a rejection. A
 result that is only unsettled is answered as accepted, except for a deletion, which is
-refused if the second attempt is still unsettled. TS 29.244 accepts a deletion only if
-it succeeded (clause 6.3.4.3), and does not say that the control plane retries a refused
-one, so the handler makes the second attempt itself. The session is dropped, and its UE
-address goes back to the pool, only when the result is neither refused nor unsettled.
+refused. TS 29.244 accepts a deletion only if it succeeded (clause 6.3.4.3), and does
+not say that the control plane retries a refused one, which is why the handler tries
+again itself. The session is dropped, and its UE address goes back to the pool, only
+when the result is neither refused nor unsettled.
 
 Association release differs in one way: the control plane is gone, so it drops the
 session in any case, as today. The rule for the address still holds. If the second
@@ -261,17 +267,25 @@ such an entry. After an unanswered command, the entry stays unknown, and tied to
 session, until two later commands for it have been answered. Since `Apply` sends at most
 one command for a key, the second comes with the next `Apply` of the session:
 
-- A deletion makes its second attempt at once, so it can settle such an entry itself.
-- An establishment that is refused after an unanswered write keeps its session, as
-  today. Releasing the association deletes the entries again.
-- A modification that is undone after an unanswered write leaves the entry unknown. The
-  next message for the session writes it again, or the next poll if it has URRs.
+- A deletion, or undoing a refused establishment or modification, is tried twice, so it
+  can settle such an entry itself. If the second try gets no answer either, the entry
+  stays unknown, and a session that was to be removed is kept.
+- After an accepted modification with an unanswered write, the next message for the
+  session writes the entry again, or the next poll if it has URRs.
 
 Nothing runs in the background. Until that next `Apply`, a late write can leave the
 wrong value in an entry, as it can today. Open question 3 is about this.
 
-A lost connection counts as no answer. When the agent reconnects, it marks every entry
-unknown.
+Unanswered commands do not pile up in the agent. A call ends at its time limit, and
+what is kept is one small count per entry, not the command. Since `Apply` calls run one
+at a time, no more than one stage of commands is waiting for an answer. `bessd` may
+still hold commands that the agent has given up on, as it can today.
+
+A lost connection counts as no answer. When the agent reconnects, it takes the adapter
+lock and marks every entry unknown. It does not clear the tables. An `Apply` that is
+running finishes first, and its entries are then marked as well. If `bessd` restarted
+in the meantime, that `Apply` may have reported entries as settled that are gone. This
+is the same as a restart just after it: the next `Apply` of the session writes them all.
 
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
@@ -359,8 +373,10 @@ interfaces with plain types when `bess.go` moves.
 The simulator (`grpcsim.go`) also uses `SendMsgToUPF`. `simulate create` moves to
 `Apply`. `simulate delete` runs in a separate process, whose record is empty, so `Apply`
 would find nothing to delete. It clears the tables instead, as the agent does when it
-starts. It no longer deletes the sessions one by one, and its special case in the path
-monitoring code goes.
+starts. That removes the entries of any other session too, but `simulate create` already
+clears the tables when it starts, so the simulator is not for a BESS instance with real
+sessions today either. It no longer deletes the sessions one by one, and its special
+case in the path monitoring code goes.
 
 ## Alternatives considered
 
@@ -404,9 +420,10 @@ UPF should program them.
    is what the control plane asked for, and it depends only on the session's rules.
 
    A PDR with no QER is dropped today for the same reason, though the specification
-   allows it (clause 5.2.1). It is treated the same way: its entry names the lowest QER
-   ID that the session does not use, with an `appQERLookup` entry that passes traffic
-   without metering it.
+   allows it (clause 5.2.1). It is treated the same way: its entry names a second
+   reserved QER ID, `0xFFFFFFFE`, with an `appQERLookup` entry that passes traffic
+   without metering it. The QoS flow ID in that entry is 0, as it is today for a QER
+   that comes without one.
 
 2. **Choosing the session QER.** `MarkSessionQer` picks the QER that every PDR
    shares, with no guaranteed rate and the highest uplink rate. When a
@@ -437,10 +454,10 @@ UPF should program them.
    its rules again. Nothing allows for the second.
 
    *Proposed:* do not count an entry as settled until two commands after the unanswered
-   one have been answered, as section 3 describes. A deletion makes both attempts
-   itself, at the cost of waiting for a second round of commands. In other cases a late
-   write can stay wrong until the next message for the session, as today, although a
-   refused modification should leave the session as it was (clause 6.3.3.3).
+   one have been answered, as section 3 describes. A deletion, or undoing a refused
+   request, makes both attempts itself, at the cost of waiting for a second round of
+   commands. After an accepted modification, a late write can stay wrong until the next
+   message for the session, as today.
 
 ## Testing
 
