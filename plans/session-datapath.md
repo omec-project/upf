@@ -265,7 +265,7 @@ Nothing runs in the background. Until that next `Apply`, a late write can leave 
 wrong value in an entry, as it can today. Open question 3 is about this.
 
 A lost connection counts as no answer. When the agent reconnects, it marks every entry
-unknown.
+unknown, and resets path monitoring as described below.
 
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
@@ -306,9 +306,20 @@ monitoring is on, `addFAR` registers the gNB address of the FAR with the
 per address, so each FAR must register once. The adapter keeps this, and the map of
 registered addresses that goes with it (`pathMonitoringGnbs`). It moves the registration
 when BESS has answered the write or deletion of the FAR entry. A FAR entry that is not
-written again needs no change. As today, a failed registration is logged and not
-retried, and does not affect the result of `Apply`. `Assume` (section 5) records the
-address too, so that `simulate delete` can remove it.
+written again needs no change. `Assume` (section 5) records the address too, so that
+`simulate delete` can remove it.
+
+On reconnecting, the adapter clears the module and the map. BESS may have restarted and
+lost its registrations, and if it has not, registering again would count twice. Each
+gNB is registered again when the next `Apply` of a session writes its FARs. Today the
+map is kept, so a restarted BESS never gets the registrations back. If the clear is not
+answered, it is retried, and nothing is registered before that.
+
+As today, a failed registration is logged, does not affect the result of `Apply`, and is
+not retried. The module never refuses one, so a failure means no answer, and the
+registration may have been made. Sending it again could then count twice, and the
+module would go on monitoring the address after the sessions are gone. Only
+measurements depend on it, not traffic.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -452,7 +463,8 @@ quota poll must not change duplication, and a refused modification must leave it
 tasking wants it.
 
 **Path monitoring.** After each scenario, the module must have one registration for each
-FAR that points to a gNB, and none after the sessions are deleted.
+FAR that points to a gNB, and none after the sessions are deleted. After a reconnect,
+with BESS restarted or not, an `Apply` of each session must give the same result.
 
 **UE addresses.** When an association is released and BESS refuses a deletion, the UE
 address must not go to another session.
