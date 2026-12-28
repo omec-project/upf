@@ -187,8 +187,8 @@ place.
 
 A `Session` holds slices, so passing it by value does not copy its rules. The function
 that builds one from a `PFCPSession` therefore copies them, including the QER list of
-each PDR. A caller must build it while nothing else can change the session, which for
-an interception pass means under `lockSession` (section 4). `Apply` compiles the copy
+each PDR. Every caller of `Apply` holds the lock of the session (`lockSession`) from
+building the copy until `Apply` returns (section 4). `Apply` compiles the copy
 to entries before it sends anything and keeps only the entries, so later changes to the
 PFCP session cannot reach a call in progress or the record.
 
@@ -206,6 +206,14 @@ The rules for answering PFCP do not change. A refusal is answered as a rejection
 A result that is only unsettled is answered as accepted, except for a deletion, which
 is refused so the control plane retries. The session is dropped, and its UE address
 goes back to the pool, only when the result is neither refused nor unsettled.
+
+Association release is the exception, because the control plane is gone and nobody
+retries. It drops the session in any case, as today. After a refusal it also gives the
+UE address back, since what BESS refuses to delete is a malformed entry that it never
+took. If the second attempt is still unsettled, the address is held until the agent
+restarts. The adapter finishes those entries, but a refused one stays until the restart.
+Either way, a rule that may still be duplicating is reported to the administration
+function.
 
 ### 3. Entries, the diff and the record
 
@@ -317,13 +325,21 @@ and compare.
 
 ### 4. Lawful interception
 
-Interception tasking changes FARs outside any PFCP message. This code has two
+Interception tasking changes FARs outside any PFCP message. This code has three
 requirements that the new call has to keep:
 
 - **Its writes leave no trace** in the general log or in
   `upf_datapath_write_duration_seconds`. The quiet marker is already carried in
   the context (`withoutGeneralLog`), so `Apply` takes it from there, for both. If a
   late answer makes the adapter send such a write again, that is quiet too.
+- **Only the interception code decides `Duplicate`.** A pass writes it to BESS, but not
+  to the stored session, so the stored value may be out of date. Today this does no
+  harm to the quota poll, which writes only QERs. With `Apply`, a poll or a rollback
+  that used the stored value could turn an interception off, or a withdrawn one on
+  again. So every caller sets `Duplicate` itself, under `lockSession`: the handlers
+  from the current tasking (`applyTasking`), also when they roll back, and the poll
+  from the record of what the interception code last wrote. The poll does not take this
+  lock today, so PR 5 adds it, after `sessionsMu` as in the handlers.
 - **A pass must not undo a newer modification.** Today it pushes only the FARs it
   changed, from a copy of the session that may be old. `Apply` takes the whole
   session, so an old copy could put back old PDRs. The pass therefore has to read
@@ -432,6 +448,10 @@ More cases cover the life of a command. One that is never answered must not stop
 for a key. One whose caller cancels must still be finished. One cut off by a lost
 connection must be written again by the next `Apply`.
 
+**Interception.** With a task activated or withdrawn after the session was stored, a
+quota poll must not change duplication, and a refused modification must leave it as the
+tasking wants it.
+
 A separate test starts the agent with leftover entries and a clear that fails at first.
 
 **Pure functions.** Compiling and comparing need no BESS, so they are tested with
@@ -465,7 +485,7 @@ Each step leaves the agent working and can be released.
    cases.
 6. **PR 5: quota gates and the session QER.** The quota code sets `PDR.Blocked`, and
    the adapter chooses the session QER (open question 2). They go together because
-   today's quota code depends on that choice.
+   today's quota code depends on that choice. The poll takes `lockSession` from here on.
 7. **PR 6: lawful interception.**
 8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`. The simulator moves to `Apply` and
    `Assume`.
