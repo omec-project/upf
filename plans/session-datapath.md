@@ -139,10 +139,11 @@ type Session struct {
 
 `Blocked` stops the traffic of one PDR whatever its QERs say. It replaces the quota
 gate, which closes a QER and so also stops every other PDR that uses it. The usage
-code knows which PDRs a used-up quota stops. For those, the adapter writes a reserved
-QER ID in the `pdrLookup` entry, and gives the session an `appQERLookup` entry with
-that ID and the quota drop gate. The parser refuses the reserved ID from a control
-plane. Other PDRs keep their own QERs, so they are not affected.
+code knows which PDRs a used-up quota stops. For those, the adapter writes in the
+`pdrLookup` entry the highest QER ID that the session does not use. That ID has no
+`appQERLookup` entry, so the lookup misses, and both pipelines drop the packet. A low ID
+could be that of a QER just removed, whose entry may still be there. Other PDRs keep
+their own QERs, so they are not affected.
 
 Until PR 5, `QER` also has `Session`, which says that `MarkSessionQer` chose it as the
 session QER, as `qosLevel` does today. The adapter uses the flag as given. PR 5 moves
@@ -164,7 +165,7 @@ type Programmer interface {
     // Apply makes the datapath hold the entries s calls for and no others of its
     // own, unless the Result says otherwise. A session with no rules is removed.
     // Entries already in place are not written again.
-    // The caller must not change s during the call; Apply keeps no part of it.
+    // Calls run one at a time. Apply keeps no part of s.
     Apply(ctx context.Context, s Session) Result
 }
 
@@ -180,12 +181,12 @@ command for one of them got no answer, in this call or shortly before, so BESS m
 something else (section 3). After either, calling `Apply` again retries what is not
 known to be in place.
 
-A `Session` holds slices, so passing it by value does not copy its rules. The function
-that builds one from a `PFCPSession` therefore copies them, including the QER list of
-each PDR. Every caller of `Apply` holds the lock of the session (`lockSession`) from
-building the copy until `Apply` returns (section 4). `Apply` compiles the copy
-to entries before it sends anything and keeps only the entries, so later changes to the
-PFCP session cannot reach a call in progress or the record.
+All the callers below, and the interception code, go through one function in
+`pfcpiface`, `applySession`, which does what each would otherwise have to remember. It
+is called under the lock of the session (`lockSession`), copies the rules of the
+`PFCPSession` to a new `Session`, including the QER list of each PDR, sets `Duplicate`
+(section 4), and calls `Apply`. `Apply` keeps no part of the `Session`, only the entries
+it compiles from it.
 
 Handlers use it like this:
 
@@ -242,10 +243,14 @@ example, undoing a refused modification needs no ordering rule: `Apply(old)`
 deletes only keys the old session does not use, so it cannot remove an entry that
 it is also restoring.
 
-`Apply` calls for one session run one at a time, under a lock in the adapter. Calls for
-different sessions run at the same time. One more lock covers the record, which they
-share. It is held to change what a session calls for, to compare, and to record an
-answer, but not while waiting for BESS.
+**One `Apply` at a time.** A single lock in the adapter covers the whole of `Apply`, and
+its time limit starts once it has the lock. The commands of one stage are still sent
+together. Little is lost, because `bessd` runs commands one at a time in any case, and
+the session handlers of an association already do. Associations wait for each other,
+though, and if BESS hangs, those waits add up. The second attempt of an association
+release, which today runs for all sessions at once, goes one by one. PR 3 measures the
+effect on session setup with one and with several associations. The lock can be split
+later without changing the callers.
 
 **Commands that land late.** `bessd` runs a command when it gets its lock, even if the
 agent has given up on it by then. An unanswered write can therefore land after the next
@@ -265,7 +270,7 @@ Nothing runs in the background. Until that next `Apply`, a late write can leave 
 wrong value in an entry, as it can today. Open question 3 is about this.
 
 A lost connection counts as no answer. When the agent reconnects, it marks every entry
-unknown, and resets path monitoring as described below.
+unknown.
 
 **Keys that two sessions share.** The other three tables have the session in their key.
 `pdrLookup` does not: two sessions whose PDRs match the same packets, such as an old
@@ -276,9 +281,8 @@ both.
 So the record is kept per key, not per session. For each key it has the value BESS
 holds, or unknown, and the value each session calls for. If several sessions call for a
 key, the wanted value is that of the newest one. A session gets its place in this order
-when its first `Apply` takes the record's lock, and keeps it when it is modified. The
-comparison is always between the wanted value and what BESS holds, which covers the
-cases that matter:
+at its first `Apply`, and keeps it when it is modified. The comparison is always between
+the wanted value and what BESS holds, which covers the cases that matter:
 
 - The write of a second session is refused, and that session is removed. The value of
   the first is wanted again, and is written because the entry is unknown.
@@ -293,33 +297,15 @@ PDRs are blocked. It would also make undoing a refused modification depend on wh
 last. With a fixed order, the tables depend only on the sessions that exist and the
 order in which they were established.
 
-Commands for one key are sent one at a time, whichever session they are for. An `Apply`
-that finds a command for its key in progress waits until that command is answered or
-reaches its one-second limit. It then compares again and sends what is wanted by then,
-if BESS is not known to hold it. Two sessions established at the same moment therefore
-end with the value of the newer one, in whatever order they reach the key. An `Apply`
-that reaches its own limit while waiting leaves the entry unknown.
-
 **Path monitoring.** Writing a FAR has an effect outside the four tables. If path
 monitoring is on, `addFAR` registers the gNB address of the FAR with the
 `gtpuPathMonitoring` module, and `delFAR` removes it. The module counts registrations
 per address, so each FAR must register once. The adapter keeps this, and the map of
 registered addresses that goes with it (`pathMonitoringGnbs`). It moves the registration
 when BESS has answered the write or deletion of the FAR entry. A FAR entry that is not
-written again needs no change. `Assume` (section 5) records the address too, so that
-`simulate delete` can remove it.
-
-On reconnecting, the adapter clears the module and the map. BESS may have restarted and
-lost its registrations, and if it has not, registering again would count twice. Each
-gNB is registered again when the next `Apply` of a session writes its FARs. Today the
-map is kept, so a restarted BESS never gets the registrations back. If the clear is not
-answered, it is retried, and nothing is registered before that.
-
-As today, a failed registration is logged, does not affect the result of `Apply`, and is
-not retried. The module never refuses one, so a failure means no answer, and the
-registration may have been made. Sending it again could then count twice, and the
-module would go on monitoring the address after the sessions are gone. Only
-measurements depend on it, not traffic.
+written again needs no change. As today, a registration that fails is logged and not
+retried, and a gNB is not registered again after BESS restarts. Only measurements
+depend on this, not traffic.
 
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
@@ -346,15 +332,15 @@ requirements that the new call has to keep:
   to the stored session, so the stored value may be out of date. Today this does no
   harm to the quota poll, which writes only QERs. With `Apply`, a poll or a rollback
   that used the stored value could turn an interception off, or a withdrawn one on
-  again. So every caller sets `Duplicate` itself, under `lockSession`: the handlers
-  from the current tasking (`applyTasking`), also when they roll back, and the poll
-  from the record of what the interception code last wrote. The poll does not take this
-  lock today, so PR 5 adds it, after `sessionsMu` as in the handlers.
+  again. So `applySession` never uses the stored value. For the handlers, also when they
+  roll back, it takes the current tasking (`applyTasking`), and for the poll, the record
+  of what the interception code last wrote. The poll does not take `lockSession` today,
+  so PR 5 adds it, after `sessionsMu` as in the handlers.
 - **A pass must not undo a newer modification.** Today it pushes only the FARs it
   changed, from a copy of the session that may be old. `Apply` takes the whole
   session, so an old copy could put back old PDRs. The pass therefore has to read
-  the session again once it holds the session's lock (`lockSession`), and set
-  `Duplicate` on that copy.
+  the session again once it holds the session's lock (`lockSession`), and pass the
+  duplication it wants to `applySession`.
 
 Its own record of which FARs are duplicating stays as it is. It answers questions
 from the administration function, which this plan does not touch.
@@ -367,13 +353,11 @@ last step. The metrics interfaces were split off in #1432. Three other parts of
 statistics, and interception's shipper and drop monitor. They get small
 interfaces with plain types when `bess.go` moves.
 
-The simulator (`grpcsim.go`) also uses `SendMsgToUPF`. `simulate delete` runs in a
-separate process from `simulate create` and skips the clear at startup, so its record is
-empty and `Apply` of an empty session would find nothing to delete. The adapter gets an
-`Assume(session)` for it, which records the entries of a session as unknown without
-sending anything. No command is unanswered here, so one answered deletion settles them.
-The simulator generates the same sessions again, assumes them, and then removes them
-with `Apply`. Nothing else uses `Assume`.
+The simulator (`grpcsim.go`) also uses `SendMsgToUPF`. `simulate create` moves to
+`Apply`. `simulate delete` runs in a separate process, whose record is empty, so `Apply`
+would find nothing to delete. It clears the tables instead, as the agent does when it
+starts. It no longer deletes the sessions one by one, and its special case in the path
+monitoring code goes.
 
 ## Alternatives considered
 
@@ -455,16 +439,15 @@ that change the session QER are left out, because the old choice can stay.
 holds back and runs after the next one for the same key, and with sessions that share a
 `pdrLookup` key. Once every session has had an `Apply` that is neither refused nor
 unsettled, the tables must hold what the sessions call for. Cases with a shared key
-include modifying the older session, which must leave the entry alone, and two `Apply`
-calls at once with their commands answered in either order, run with the race detector.
+include modifying the older session, which must leave the entry alone. The race detector
+runs on a test that calls `Apply` for many sessions at once.
 
 **Interception.** With a task activated or withdrawn after the session was stored, a
 quota poll must not change duplication, and a refused modification must leave it as the
 tasking wants it.
 
 **Path monitoring.** After each scenario, the module must have one registration for each
-FAR that points to a gNB, and none after the sessions are deleted. After a reconnect,
-with BESS restarted or not, an `Apply` of each session must give the same result.
+FAR that points to a gNB, and none after the sessions are deleted.
 
 **UE addresses.** When an association is released and BESS refuses a deletion, the UE
 address must not go to another session.
@@ -495,17 +478,18 @@ Each step leaves the agent working and can be released.
    from them. The handlers and `SendMsgToUPF` stay. Until PR 5 the handlers still
    choose the session QER, and the model says which it is. No change in behavior.
 4. **PR 3: `Apply`.** Compiling, comparing and the record, used by establishment,
-   deletion and association release. `SendMsgToUPF` writes through the same record, so
-   the handlers can move one at a time. Compiling includes the answer to open
-   question 1, so no traffic depends on a leftover entry when PR 4 removes them.
+   deletion and association release. `SendMsgToUPF` writes through the same record,
+   under the same lock, so the handlers can move one at a time. Compiling includes the
+   answer to open question 1, so no traffic depends on a leftover entry when PR 4
+   removes them.
 5. **PR 4: modification.** The rollback and its helpers go. This fixes the two open
    cases.
 6. **PR 5: quota gates and the session QER.** The quota code sets `PDR.Blocked`, and
    the adapter chooses the session QER (open question 2). They go together because
    today's quota code depends on that choice. The poll takes `lockSession` from here on.
 7. **PR 6: lawful interception.**
-8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`. The simulator moves to `Apply` and
-   `Assume`.
+8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`. `simulate create` moves to `Apply`,
+   and `simulate delete` clears the tables.
 9. **PR 8: move the adapter** to `pkg/datapath/bess`, with plain types for its other
    users and `Start` and `Close` in place of `SetUpfInfo` and `Exit`.
 
