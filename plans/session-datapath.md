@@ -171,7 +171,7 @@ type Programmer interface {
 
 // A Result says how an Apply went. Both can be true.
 type Result struct {
-    Refused   bool // BESS declined at least one command
+    Refused   bool // a rule cannot be compiled, or BESS declined a command
     Unsettled bool // an entry of s may not be as wanted, now or later
 }
 ```
@@ -199,7 +199,7 @@ Handlers use it like this:
 | Establishment | `Apply(new)` | `Apply` of the empty session, and refuse the request. Keep the session if that is refused or unsettled; today it is kept if unfinished |
 | Modification | `Apply(new)` | `Apply(old)`, and refuse the request |
 | Deletion | `Apply` of the empty session | Keep the session, and refuse the request |
-| Association release | `Apply` of the empty session, again if unsettled | Report it and go on, as today |
+| Association release | `Apply` of the empty session, again if refused or unsettled | Report it, drop the session, and hold its UE address |
 | Quota poll | `Apply(session)` | Try again at the next poll, as today |
 
 The rules for answering PFCP do not change. A refusal is answered as a rejection.
@@ -207,13 +207,17 @@ A result that is only unsettled is answered as accepted, except for a deletion, 
 is refused so the control plane retries. The session is dropped, and its UE address
 goes back to the pool, only when the result is neither refused nor unsettled.
 
-Association release is the exception, because the control plane is gone and nobody
-retries. It drops the session in any case, as today. After a refusal it also gives the
-UE address back, since what BESS refuses to delete is a malformed entry that it never
-took. If the second attempt is still unsettled, the address is held until the agent
-restarts. The adapter finishes those entries, but a refused one stays until the restart.
-Either way, a rule that may still be duplicating is reported to the administration
-function.
+Association release differs in one way: the control plane is gone and nobody retries, so
+it drops the session in any case, as today. The rule for the address still holds. If
+the second attempt is refused or unsettled, the address is held until the agent
+restarts and clears the tables. The adapter finishes unsettled entries, but a refused
+one stays until then, and a new session with the same address could match it. A rule
+that may still be duplicating is reported to the administration function.
+
+Today a refusal gives the address back, because the only rules BESS refuses to delete
+are malformed ones that it never took. The plan does not rely on that. The main such
+case goes away anyway: a rule that cannot be compiled is refused before anything is
+sent, so it leaves nothing to delete.
 
 ### 3. Entries, the diff and the record
 
@@ -451,6 +455,9 @@ connection must be written again by the next `Apply`.
 **Interception.** With a task activated or withdrawn after the session was stored, a
 quota poll must not change duplication, and a refused modification must leave it as the
 tasking wants it.
+
+**UE addresses.** When an association is released and BESS refuses a deletion, the UE
+address must not go to another session.
 
 A separate test starts the agent with leftover entries and a clear that fails at first.
 
