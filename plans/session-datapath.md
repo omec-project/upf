@@ -201,8 +201,13 @@ Handlers use it like this:
 
 An `Apply` that removes a session or undoes a change is tried a second time at once if
 it is refused or unsettled. Only the second result counts. This is the same for all four
-handlers. If BESS does not answer at all, a refused request then takes three rounds of
-one second, where today it takes two. The omec-project SMF waits nine.
+handlers.
+
+An `Apply` takes up to two rounds of commands, writes and then deletions, and a round
+takes up to a second if BESS is slow to answer. A refused modification can take five
+rounds: one for the refused writes, and two for each try at putting the old rules back.
+It takes six if a deletion is what was refused. Today it takes three or four. The
+omec-project SMF waits nine seconds for an answer.
 
 The rules for answering PFCP do not change. A refusal is answered as a rejection. A
 result that is only unsettled is answered as accepted, except for a deletion, which is
@@ -272,6 +277,14 @@ one command for a key, the second comes with the next `Apply` of the session:
   stays unknown, and a session that was to be removed is kept.
 - After an accepted modification with an unanswered write, the next message for the
   session writes the entry again, or the next poll if it has URRs.
+
+Two answers are needed only after a command that got none. In the other cases where an
+entry is unknown, one is enough, because no earlier command can still land:
+
+- After a refused write, since the refusal is itself an answer.
+- After a reconnect, unless the entry also has an unanswered command.
+
+In every case the last answer has to be a success. A refusal leaves the entry unknown.
 
 Nothing runs in the background. Until that next `Apply`, a late write can leave the
 wrong value in an entry, as it can today. Open question 3 is about this.
