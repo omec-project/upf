@@ -314,6 +314,16 @@ then, if BESS is not known to hold it. Two sessions established at the same mome
 therefore end with the value of the newer one, in whatever order they reach the key.
 No `Apply` waits longer than its own limit, even if a command is never answered.
 
+**Path monitoring.** Writing a FAR has an effect outside the four tables. If path
+monitoring is on, `addFAR` registers the gNB address of the FAR with the
+`gtpuPathMonitoring` module, and `delFAR` removes it. The module counts registrations
+per address, so each FAR must register once. The adapter keeps this, and the map of
+registered addresses that goes with it (`pathMonitoringGnbs`). It moves the registration
+when BESS answers the write or deletion of the FAR entry, also when that answer is late.
+A FAR entry that is not written again needs no change. As today, the result does not
+affect the `Result` of the `Apply`. `Assume` records the address too, so that
+`simulate delete` can remove it.
+
 Skipping unchanged entries has one visible effect: a modification no longer
 restarts the meter of a QER it did not change.
 
@@ -455,6 +465,9 @@ connection must be written again by the next `Apply`.
 **Interception.** With a task activated or withdrawn after the session was stored, a
 quota poll must not change duplication, and a refused modification must leave it as the
 tasking wants it.
+
+**Path monitoring.** After each scenario, the module must have one registration for each
+FAR that points to a gNB, and none after the sessions are deleted.
 
 **UE addresses.** When an association is released and BESS refuses a deletion, the UE
 address must not go to another session.
