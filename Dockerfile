@@ -221,7 +221,7 @@ RUN case "${TARGETARCH:-amd64}" in \
     rm -rf /var/lib/apt/lists/* /tmp/protoc.zip /tmp/protoc.sha256
 
 # Stage protoc-gen: pinned Go protobuf plugins.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS protoc-gen
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS protoc-gen
 RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10 && \
     go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
 
@@ -253,7 +253,7 @@ RUN mkdir /bess_pb && \
     --python_out=/bess_pb \
     --grpc_python_out=/bess_pb
 
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS pfcp-build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS pfcp-build
 ARG GOFLAGS
 WORKDIR /pfcpiface
 
@@ -288,7 +288,7 @@ RUN --mount=type=bind,source=conf,target=/conf \
     sort -u -o /licenses/COPYRIGHTS.txt /licenses/COPYRIGHTS.txt
 
 # Stage pfcp: runtime image of pfcp agent towards SMF
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS pfcp
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS pfcp
 
 # Unprivileged user (uid 1000) available for deployments that opt in with
 # runAsUser. The image defaults to root because pfcpiface connects to unix
