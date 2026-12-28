@@ -447,18 +447,17 @@ UPF should program them.
    there is no session QER, and each one is an application QER. PFCP has no label for a
    session QER either: only the PDRs that refer to it show what it is for.
 
-   *To solve before PR 5:* flows with a guaranteed rate. Clause 5.4.4 attaches the
-   session QER to all the PDRs of the session, but for 5G clause 7.5.2.5 describes
-   the session limit (`Session-AMBR`) as that of a QER shared by the PDRs of the
-   flows without a guaranteed rate. If a control plane adds a flow with a guaranteed
-   rate whose PDRs do not refer to it, no QER is shared by every PDR. Today the old
-   choice stays, and the limit with it. Choosing afresh would drop the limit. Leaving
-   such PDRs out of the choice is not enough, because `sessionQERLookup` applies to
-   all the traffic of a session, so the limit would also apply to the guaranteed
-   flow. A session established with such a flow has no session limit today.
+   *Flows with a guaranteed rate.* Clause 5.4.4 attaches the session QER to all the PDRs
+   of the session, but for 5G clause 7.5.2.5 describes the session limit
+   (`Session-AMBR`) as that of a QER shared by the PDRs of the flows without a
+   guaranteed rate. The omec-project SMF attaches it to every PDR, with or without a
+   guaranteed rate, also when it adds a flow to an existing session. As far as we know,
+   it is the only SMF used with this UPF, so the choice works.
 
-   Do the control planes used with this UPF attach the session QER to the PDRs of
-   guaranteed flows too? If so, this case does not arise.
+   With another SMF that left the session QER off some PDRs, no QER would be shared by
+   every PDR, and the session would have no session limit. Today that is so if the
+   session starts that way, but if such a flow is added later, the old choice stays. The
+   plan accepts this difference.
 
 3. **A write that lands late.** A write that got no answer may take effect after a
    later command for the same entry has been answered, and undo it: a deleted entry
