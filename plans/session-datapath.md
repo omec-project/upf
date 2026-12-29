@@ -419,8 +419,8 @@ know what to delete.
 
 ## Open questions
 
-References are to TS 29.244 V17.9.0. It says what a session's rules mean, but not how a
-UPF should program them.
+References are to TS 29.244 V18.10.0 (Release 18). It says what a session's rules mean,
+but not how a UPF should program them.
 
 1. **A PDR whose only QER is the session QER.** Its entry names that QER, which has
    no `appQERLookup` entry, so its packets are dropped. If the QER was an
@@ -467,9 +467,9 @@ UPF should program them.
 
    *Proposed:* do not count an entry as settled until two commands after the unanswered
    one have been answered, as section 3 describes. A deletion, or undoing a refused
-   request, makes both attempts itself, at the cost of waiting for a second round of
-   commands. After an accepted modification, a late write can stay wrong until the next
-   message for the session, as today.
+   request, makes both attempts itself, at the cost of waiting for a second `Apply`, of
+   up to two rounds of commands. After an accepted modification, a late write can stay
+   wrong until the next message for the session, as today.
 
 ## Testing
 
