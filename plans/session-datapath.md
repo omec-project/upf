@@ -140,8 +140,10 @@ type Session struct {
 `Blocked` stops the traffic of one PDR whatever its QERs say. It replaces the quota
 gate, which closes a QER and so also stops every other PDR that uses it. The usage code
 knows which PDRs a used-up quota stops. For those, the adapter writes a reserved QER ID,
-`0xFFFFFFFF`, in the `pdrLookup` entry. That ID never has an `appQERLookup` entry, so
-the lookup misses, and both pipelines drop the packet. Other PDRs keep their own QERs,
+`0xFFFFFFFF`, in the `pdrLookup` entry. The `appQERLookup` entry of that ID, one per
+direction, sends the packet to gate 7, where a used-up quota sends it today. So both
+pipelines drop it, and `appQERQuotaDrop` still counts it. If the entry is missing, the
+lookup misses, and the packet is dropped all the same. Other PDRs keep their own QERs,
 so they are not affected. TS 29.244 (clause 8.2.75) sets IDs with the top bit aside for
 rules predefined in the UPF, and this UPF has none, so a control plane does not assign
 them. The adapter refuses a QER with a reserved ID.
@@ -442,10 +444,14 @@ but not how a UPF should program them.
    shares, with no guaranteed rate and the highest uplink rate. When a
    modification leaves no such QER, the old choice stays.
 
-   *Proposed:* move the choice into the adapter, since the two meter tables are a
-   BESS detail, and make it from the current rules each time. If no QER qualifies,
-   there is no session QER, and each one is an application QER. PFCP has no label for a
-   session QER either: only the PDRs that refer to it show what it is for.
+   *Proposed:* move the choice into the adapter, since the two meter tables are a BESS
+   detail, and make it from the current rules each time. If no QER qualifies, there is
+   no session QER, and each one is an application QER. A session with only one QER has
+   no session QER, as in a new session today; a session that goes from two QERs to one
+   can keep the old choice today. If several QERs qualify with the same uplink rate, the
+   one with the lowest ID is chosen; today it is the last in the list, which depends on
+   the order they arrived in. PFCP has no label for a session QER either: only the PDRs
+   that refer to it show what it is for.
 
    *Flows with a guaranteed rate.* Clause 5.4.4 attaches the session QER to all the PDRs
    of the session, but for 5G clause 7.5.2.5 describes the session limit
@@ -497,6 +503,9 @@ runs on a test that calls `Apply` for many sessions at once.
 quota poll must not change duplication, and a refused modification must leave it as the
 tasking wants it.
 
+**Quota drops.** The `appQERLookup` entry of a blocked PDR must use the quota gate, so
+that `appQERQuotaDrop` counts its packets.
+
 **Path monitoring.** After each scenario, the module must have one registration for each
 FAR that points to a gNB, and none after the sessions are deleted.
 
@@ -538,6 +547,8 @@ Each step leaves the agent working and can be released.
 6. **PR 5: quota gates and the session QER.** The quota code sets `PDR.Blocked`, and
    the adapter chooses the session QER (open question 2). They go together because
    today's quota code depends on that choice. The poll takes `lockSession` from here on.
+   A used-up quota no longer stops the other traffic of a session, so
+   `docs/configuration-guide.md` changes too.
 7. **PR 6: lawful interception.**
 8. **PR 7: remove `SendMsgToUPF`** and `upfMsgType`. `simulate create` moves to `Apply`,
    and `simulate delete` clears the tables.
